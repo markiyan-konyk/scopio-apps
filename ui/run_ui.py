@@ -1,40 +1,10 @@
 #!/usr/bin/env python3
-"""SCOPIO Web UI - a standalone API CLIENT application.
-
-This program owns NO hardware and speaks NO ROS. It is the reference UI for
-the SCOPIO microscope and talks to the Pi's API gateway over plain HTTP/
-WebSocket through the scopio_client SDK:
-
-  subscribes (WS):  camera/state, stage/position, awg/status,
-                    temperature/status, relay/state, calibration
-  video (MJPEG):    /api/v1/stream.mjpg  -> live view + client-side recording
-  services (HTTP):  stage/jog, calibration/set, relay/set, awg/call,
-                    temperature/call, camera white balance
-  action (WS):      camera/autofocus (runs on the backend)
-
-Because it is a plain HTTP client it runs on ANY machine that can reach the
-Pi -- no Docker, no WSL2, no DDS, no firewall rules. Several people can run
-their own UI against the same microscope at once.
-
-Recording happens HERE, client-side: the ingested JPEG stream is written to MP4
-on the machine running THIS program (folder set from the UI, default
-./recordings), so footage lives with whoever runs the UI and the Pi takes no
-recording or disk load.
-
-Run:
-    pip install -r requirements.txt        # includes -e ../scopio_client
-    # edit ui/.env: SCOPIO_URL=http://<pi-ip>:8000  and  SCOPIO_API_KEY=<key>
-    python run_ui.py                       # serves http://0.0.0.0:8080
-
-Config comes from ui/.env (loaded automatically); a real environment variable
-overrides the file. SCOPIO_URL + SCOPIO_API_KEY are required; the key is minted
-on the Pi with ros2_ws/scripts/generate_api_key.py. Optional: SCOPIO_UI_PORT
-(8080), SCOPIO_UI_PASSWORD ("password"), SCOPIO_RECORDINGS_DIR.
-"""
+"""SCOPIO web UI: a Flask client of the gateway; see ui/README.md."""
 
 import os
 import re
 import time
+import queue
 import socket
 import secrets
 import logging
@@ -53,12 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _load_dotenv(path):
-    """Load KEY=VALUE lines from a .env file into os.environ (no dependency).
-
-    This is how the UI finds the microscope: put the Pi's address and your API
-    key in ui/.env and just `python run_ui.py`. A real environment variable
-    always wins over the file, so you can still override on the command line.
-    """
+    """Load KEY=VALUE lines from a .env file; real environment variables win."""
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.readlines()
@@ -83,8 +48,7 @@ PASSWORD = os.environ.get("SCOPIO_UI_PASSWORD", "password")
 SCOPIO_URL = os.environ.get("SCOPIO_URL", "http://127.0.0.1:8000")
 SCOPIO_API_KEY = os.environ.get("SCOPIO_API_KEY", "")
 
-# Where clips land, on THIS machine (the one running run_ui.py). Changeable
-# from the UI at runtime -- see /recordings/dir.
+# Clip folder on this machine; changeable at runtime via /recordings/dir.
 recordings_dir = os.path.abspath(os.environ.get("SCOPIO_RECORDINGS_DIR")
                                  or os.path.join(HERE, "recordings"))
 
@@ -92,14 +56,13 @@ log = logging.getLogger("scopio_ui")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
 
 
-# Screen-direction -> stage displacement, mirrors the backend's convention
-# (camera mounted 90 deg to the stage: screen up/down = stage X, left/right = Y).
+# Button -> stage delta: a camera-mounting calibration (+x pans the picture left, +y up); see ui/README.md.
 def dir_delta(direction, steps):
     return {
-        "up":        (steps["x"], 0, 0),
-        "down":      (-steps["x"], 0, 0),
-        "left":      (0, -steps["y"], 0),
-        "right":     (0, steps["y"], 0),
+        "up":        (0, steps["y"], 0),
+        "down":      (0, -steps["y"], 0),
+        "left":      (steps["x"], 0, 0),
+        "right":     (-steps["x"], 0, 0),
         "page_up":   (0, 0, steps["z"]),
         "page_down": (0, 0, -steps["z"]),
     }.get(direction)
@@ -121,18 +84,23 @@ class State:
         self.relay = None
         self.calibration = None     # calibration message dict (latched)
         self.connected = False      # gateway subscriptions established
+        # While recording: every ingested frame, in order (sampling self.jpeg would lose frames).
+        self.rec_queue = None
+        self.rec_dropped = 0
 
 
 state = State()
 scope = None      # set in main()
 steps = {"x": 40, "y": 40, "z": 40}     # client-side step sizes
 record_duration = 600                    # seconds, or None for infinite
-_wb_running = False
-_af_running = False
+# Autofocus / white balance: one at a time, and how the last one ended.
+_camera_job = {"lock": threading.Lock(), "running": None, "last": None}
 
 # ---- client-side recording state ----
 _rec = {"active": False, "thread": None, "stop": threading.Event(),
         "filename": None, "started_at": None, "duration": None}
+# Writer slack before it drops frames: seconds even at the fast mode's ~200 fps.
+REC_QUEUE_FRAMES = 1024
 
 
 def _read(name):
@@ -153,8 +121,7 @@ TELEMETRY = (
 
 
 def _subscribe_loop():
-    """Establish the WS subscriptions; retry until the gateway is reachable
-    (so the UI comes up fine even if the Pi boots later)."""
+    """Subscribe to the telemetry topics, retrying until the gateway answers; then heartbeat."""
     def store(attr):
         def cb(msg, _envelope):
             with state.lock:
@@ -164,13 +131,7 @@ def _subscribe_loop():
     done, warned = set(), set()
     while True:
         try:
-            # One try PER topic, and never re-subscribe one that already took.
-            # A backend older than this UI (no temperature_node, no relay_node)
-            # answers `unknown_topic` for it, and letting that escape cost every
-            # OTHER topic too: the whole batch was retried every 3 s, minting a
-            # fresh subscription id each round, so the gateway piled up a
-            # duplicate rclpy subscription per topic per round while the browser
-            # showed nothing at all. Missing node => only ITS controls go dark.
+            # One try per topic, never re-subscribing one that took: a missing node darkens only its controls.
             for topic, attr, rate in TELEMETRY:
                 if topic in done:
                     continue
@@ -179,20 +140,14 @@ def _subscribe_loop():
                     done.add(topic)
                     log.info(f"subscribed to {topic}")
                 except ScopioError as e:
-                    # Anything that is not "that node is absent" means the link
-                    # itself is down; the handler below owns that case and says
-                    # so once, instead of once per topic every 3 s.
+                    # Anything but an absent node means the link is down: the outer handler reports it.
                     if (e.payload or {}).get("code") != "unknown_topic":
                         raise
                     if topic not in warned:
                         warned.add(topic)
                         log.warning(f"no {topic} in the microscope graph; those "
                                     "controls stay offline until that node appears")
-            # Heartbeat. This loop used to return the moment it subscribed, so
-            # `connected` was a latch: once true it stayed true through every
-            # later outage, and the reason a connection failed only ever
-            # reached this log -- never the browser. /api/v1/health needs no
-            # auth, so it separates "cannot reach the Pi" from "bad API key".
+            # Heartbeat, so `connected` is never a stale latch and the reason reaches the browser.
             scope.health()
             state.connected, state.last_error = True, ""
         except ScopioError as e:
@@ -201,21 +156,34 @@ def _subscribe_loop():
         time.sleep(3)
 
 
+def _ingest(frame):
+    """Hand one frame to the newest-frame slot and, while recording, the writer's queue (drops are counted)."""
+    with state.lock:
+        state.jpeg = frame
+        state.jpeg_seq += 1
+        q = state.rec_queue
+    if q is not None:
+        try:
+            q.put_nowait(frame)
+        except queue.Full:
+            state.rec_dropped += 1
+
+
 def _frame_ingest_loop():
-    """Pull the live MJPEG stream through the gateway into state.jpeg -- feeds
-    /video_feed, recording and the focus display. Reconnects forever."""
+    """Pull the live MJPEG stream into state.jpeg, reconnecting forever."""
     last_t = time.time()
     while True:
         try:
             for frame in scope.stream_frames():
-                with state.lock:
-                    state.jpeg = frame
-                    state.jpeg_seq += 1
+                _ingest(frame)
                 now = time.time()
                 dt = now - last_t
                 last_t = now
                 if dt > 0:
                     state.stream_fps = 0.85 * state.stream_fps + 0.15 * (1.0 / dt)
+            # Ended cleanly (no frame for 10 s): pause, so a stream that keeps closing does not hammer the gateway.
+            state.stream_fps = 0.0
+            time.sleep(0.5)
         except ScopioError as e:
             state.stream_fps = 0.0
             log.warning(f"camera stream unavailable ({e}); retrying in 2 s")
@@ -225,6 +193,7 @@ def _frame_ingest_loop():
 # ========== Flask app ==========
 app = Flask(__name__)
 app.secret_key = os.environ.get("SCOPIO_UI_SESSION_SECRET") or secrets.token_hex(16)
+app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024   # screenshot upload ceiling
 
 
 # ---- auth ----
@@ -233,7 +202,10 @@ def login_required(view):
     def wrapped(*a, **k):
         if session.get("authed"):
             return view(*a, **k)
-        return redirect(url_for("login"))
+        # Only the page redirects: a fetch given the login page with a 200 looks like a dead microscope.
+        if request.path == "/":
+            return redirect(url_for("login"))
+        return jsonify({"error": "Session expired -- log in again"}), 401
     return wrapped
 
 
@@ -246,8 +218,9 @@ def login():
             session["authed"] = True
             return redirect(url_for("index"))
         error = "Incorrect password"
-    html = _read("login.html").replace("__LOGO__", _read("logo.svg"))
-    return render_template_string(html, error=error)
+    # Template first, assets after: see index().
+    return render_template_string(_read("login.html"), error=error).replace(
+        "__LOGO__", _read("logo.svg"))
 
 
 @app.route("/logout")
@@ -259,27 +232,16 @@ def logout():
 @app.route("/")
 @login_required
 def index():
-    document = (_read("index.html")
-                .replace("__STYLE__", _read("style.css"))
-                .replace("__SCRIPT__", _read("app.js"))
-                .replace("__LOGO__", _read("logo.svg")))
-    return render_template_string(document, steps=steps)
+    # Render the template, then inline the assets: a `{#` in app.js or style.css must never reach Jinja.
+    return (render_template_string(_read("index.html"), steps=steps)
+            .replace("__STYLE__", _read("style.css"))
+            .replace("__SCRIPT__", _read("app.js"))
+            .replace("__LOGO__", _read("logo.svg")))
 
 
 @app.route("/health")
 def health():
-    """Can this UI reach the microscope, and if not, why.
-
-    Deliberately NOT behind the login: a connection you cannot diagnose without
-    first logging in is a connection you cannot diagnose. Carries no sample
-    data -- only whether the link works.
-
-    frames_ingested is the number that matters when video looks wrong. Compare
-    it with the camera server's own `frames` (GET :8081/controls on the Pi):
-    both climbing means the pixels are arriving and the problem is in the
-    browser; the Pi's climbing while this one is stuck means the break is
-    between them -- gateway, network or proxy.
-    """
+    """Whether this UI reaches the microscope; no login, so a broken link can be diagnosed."""
     with state.lock:
         seq, fps = state.jpeg_seq, round(state.stream_fps, 1)
     return jsonify({
@@ -295,11 +257,7 @@ def health():
 @login_required
 def video_feed():
     def gen():
-        # Send each frame ONCE. Re-sending state.jpeg on a timer meant a dead
-        # ingest was indistinguishable from a live camera: the browser kept
-        # receiving the same image at 15 fps and the picture just stopped
-        # moving. Waiting on the sequence number means a stalled stream shows
-        # as a stalled stream, and /telemetry says why.
+        # Send each frame once, so a stalled stream looks stalled rather than frozen.
         sent = -1
         while True:
             with state.lock:
@@ -318,7 +276,10 @@ def video_feed():
 def status():
     with state.lock:
         st = state.stage
+    # scope_*: whether the microscope is reachable at all, as distinct from the stage.
     return jsonify({"controller_connected": bool(st and st.get("connected")),
+                    "scope_reachable": state.connected,
+                    "scope_error": state.last_error,
                     "steps": steps})
 
 
@@ -327,17 +288,15 @@ def status():
 def telemetry():
     with state.lock:
         st, cs = state.stage, state.camera
-    pos = {a: (st or {}).get(a, 0) for a in ("x", "y", "z")}
+    # None, not 0, until the stage reports: "0, 0, 0" would read as a real position.
+    pos = {a: (st or {}).get(a) for a in ("x", "y", "z")}
     fps = round(state.stream_fps, 1) or (cs.get("measured_fps", 0.0) if cs else 0.0)
     return jsonify({
         "position": pos,
         "fps": fps,
         "target_fps": cs.get("target_fps", 0.0) if cs else 0.0,
         "controller_connected": bool(st and st.get("connected")),
-        # Whether the UI can reach the MICROSCOPE at all, and why not. Distinct
-        # from controller_connected, which is about the stage: on a network that
-        # cannot route to the Pi everything reads "not connected" with no cause,
-        # and this is the cause. `curl localhost:8080/telemetry` answers it.
+        # Reachability of the microscope and why not, distinct from the stage's controller_connected.
         "scope_url": SCOPIO_URL,
         "scope_reachable": state.connected,
         "scope_error": state.last_error,
@@ -349,12 +308,7 @@ def telemetry():
 def relay_status():
     with state.lock:
         current, live = state.relay, state.connected
-    # Gated on `live`: state.relay is a cache nothing clears, so on its own it
-    # keeps the button enabled and green on a last-known value hours after the
-    # Pi went away. The galvo and temperature boxes read that liveness from a
-    # `connected` field inside their message; a bare std_msgs/Bool has none.
-    # `on` still reports the last known value -- an unreachable laser is unknown,
-    # not off, and the button is disabled either way.
+    # Gated on the link: the cache is never cleared, and an unreachable laser is unknown, not off.
     on = bool(current and current.get("data", False))
     return jsonify({"available": bool(current is not None and live), "on": on})
 
@@ -372,8 +326,7 @@ def relay_set():
         return jsonify({"error": str(exc)}), 503
     if not result.get("success", False):
         return jsonify({"error": result.get("message", "Relay command failed")}), 503
-    # Cache the new state so the button repaints without waiting for the topic;
-    # relay/state confirms it a moment later (and wins if the node disagrees).
+    # Repaint at once; relay/state confirms it (and wins) a moment later.
     with state.lock:
         state.relay = {"data": on}
     return jsonify({"available": True, "on": on,
@@ -414,63 +367,104 @@ def set_step(axis, value):
     return str(steps[axis]), 200
 
 
+# ---- sensor mode: resolution vs frame rate ----
+@app.route("/camera/mode", methods=["GET", "POST"])
+@login_required
+def camera_mode():
+    """Read or switch the sensor mode; replies carry the geometry, since um/px depends on it."""
+    try:
+        if request.method == "POST":
+            want = str((request.get_json(silent=True) or {}).get("mode", ""))
+            data = scope.camera.set_mode(want)
+        else:
+            data = scope.camera.get_controls()
+    except ScopioError as e:
+        # A refused mode is the caller's 400; anything else is an unreachable microscope.
+        return jsonify({"error": str(e)}), 400 if e.status == 400 else 503
+    if data.get("error"):
+        return jsonify({"error": data["error"]}), 400
+    return jsonify({"mode": data.get("mode"), "modes": data.get("modes") or {},
+                    "width": data.get("width"), "height": data.get("height"),
+                    # Sensor pixels across the frame: the scale depends on window/width.
+                    "window": data.get("window"),
+                    "framerate": data.get("framerate")})
+
+
+# ---- screenshot ----
+# The browser sends the pixels, so the file is exactly the frame the operator measured on.
+@app.route("/screenshot", methods=["POST"])
+@login_required
+def screenshot():
+    data = request.get_data()
+    if not data.startswith(b"\xff\xd8"):
+        return jsonify({"error": "expected a JPEG body"}), 400
+    try:
+        folder = _ensure_dir(recordings_dir)
+    except OSError as e:
+        return jsonify({"error": f"Cannot write to {recordings_dir}: {e}"}), 400
+    stem = time.strftime("shot_%Y%m%d_%H%M%S")
+    name, n = stem + ".jpg", 1
+    while os.path.exists(os.path.join(folder, name)):   # same-second collisions
+        n += 1
+        name = f"{stem}_{n}.jpg"
+    path = os.path.join(folder, name)
+    with open(path, "wb") as f:
+        f.write(data)
+    log.info(f"saved {path}  ({len(data)} bytes)")
+    return jsonify({"filename": name, "path": path})
+
+
 # ---- camera calibration (autofocus + one-shot white balance) ----
-# The per-control camera sliders are deliberately NOT here: exposure, gains and
-# frame rate are set once for a sample and then left alone, and a panel of them
-# crowded out the controls an operator actually touches. Anything that needs
-# them reaches the gateway directly (scope.camera.set_controls / the MCP tool).
+# No per-control camera sliders, on purpose; see ui/README.md.
+def _start_camera_job(label, work):
+    """Run one camera job at a time in the background, keeping how it ended for /calibration_status."""
+    with _camera_job["lock"]:
+        if _camera_job["running"]:
+            return jsonify({"error": f"{_camera_job['running']} already in progress"}), 409
+        _camera_job["running"], _camera_job["last"] = label, None
+
+    def run():
+        try:
+            outcome = {"label": label, "ok": True, "message": work() or "done"}
+        except ScopioError as e:
+            outcome = {"label": label, "ok": False, "message": str(e)}
+        log.log(logging.INFO if outcome["ok"] else logging.WARNING,
+                f"{label}: {outcome['message']}")
+        with _camera_job["lock"]:
+            _camera_job["running"], _camera_job["last"] = None, outcome
+
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify({"message": f"{label} started"})
+
+
 @app.route("/white_balance", methods=["POST"])
 @login_required
 def white_balance():
-    global _wb_running
-    if _wb_running:
-        return jsonify({"error": "Calibration already in progress"}), 409
-    _wb_running = True
-
-    def run():
-        global _wb_running
-        try:
-            res = scope.camera.white_balance()
-            log.info(f"white balance: {res}")
-        except ScopioError as e:
-            log.warning(f"white balance failed: {e}")
-        finally:
-            _wb_running = False
-
-    threading.Thread(target=run, daemon=True).start()
-    return jsonify({"message": "White balance started"})
-
-
-@app.route("/calibration_status")
-@login_required
-def calibration_status():
-    return jsonify({"running": _wb_running or _af_running})
+    def work():
+        res = scope.camera.white_balance()
+        return f"red {res.get('red_gain', 0):.2f}, blue {res.get('blue_gain', 0):.2f}"
+    return _start_camera_job("White balance", work)
 
 
 @app.route("/autofocus", methods=["POST"])
 @login_required
 def autofocus():
-    global _af_running
-    if _af_running or _wb_running:
-        return jsonify({"error": "Calibration already in progress"}), 409
-    _af_running = True
+    def work():
+        # Backend action: the camera node sweeps Z and scores its own frames.
+        res = scope.camera.autofocus(z_range=2000, steps=15, settle_s=0.2)
+        r = res.get("result") or {}
+        if res.get("status") != "succeeded" or not r.get("success", True):
+            raise ScopioError(r.get("message") or f"autofocus {res.get('status')}")
+        return f"best Z {r['best_z']}" if r.get("best_z") is not None else "done"
+    return _start_camera_job("Autofocus", work)
 
-    def run():
-        global _af_running
-        try:
-            # Backend action: the camera node sweeps Z with the stage and
-            # measures sharpness on its own frames -- works for ANY client.
-            res = scope.camera.autofocus(z_range=2000, steps=15, settle_s=0.2)
-            r = res.get("result") or {}
-            log.info(f"autofocus {res.get('status')}: {r.get('message')} "
-                     f"(best_z={r.get('best_z')})")
-        except ScopioError as e:
-            log.warning(f"autofocus failed: {e}")
-        finally:
-            _af_running = False
 
-    threading.Thread(target=run, daemon=True).start()
-    return jsonify({"message": "Autofocus started"})
+@app.route("/calibration_status")
+@login_required
+def calibration_status():
+    with _camera_job["lock"]:
+        return jsonify({"running": bool(_camera_job["running"]),
+                        "last": _camera_job["last"]})
 
 
 # ---- calibration ----
@@ -480,8 +474,11 @@ def get_calibration():
     with state.lock:
         c = state.calibration
     if c is None or not c.get("has_um_per_px"):
-        return jsonify({"um_per_px": None})
-    return jsonify({"um_per_px": c.get("um_per_px")})
+        return jsonify({"um_per_px": None, "um_per_px_width": 0, "um_per_px_window": 0})
+    # All three, always: um/px is unconvertible without both width and window.
+    return jsonify({"um_per_px": c.get("um_per_px"),
+                    "um_per_px_width": int(c.get("um_per_px_width") or 0),
+                    "um_per_px_window": int(c.get("um_per_px_window") or 0)})
 
 
 @app.route("/set_calibration", methods=["POST"])
@@ -494,19 +491,22 @@ def set_calibration():
         return jsonify({"error": "Need 'pixels' and 'micrometres'"}), 400
     if px <= 0 or um <= 0:
         return jsonify({"error": "Values must be positive"}), 400
+    width, window = int(d.get("width") or 0), int(d.get("window") or 0)
+    if width <= 0 or window <= 0:
+        return jsonify({"error": "Need the frame 'width' the line was drawn on "
+                                 "and the sensor 'window' behind it"}), 400
     try:
-        scope.calibration.set(um_per_px=um / px)
+        scope.calibration.set(um_per_px=um / px, um_per_px_width=width,
+                              um_per_px_window=window)
     except ScopioError as e:
         return jsonify({"error": str(e)}), 503
-    return jsonify({"um_per_px": um / px, "ref_pixels": px, "ref_micrometres": um})
+    return jsonify({"um_per_px": um / px, "um_per_px_width": width,
+                    "um_per_px_window": window,
+                    "ref_pixels": px, "ref_micrometres": um})
 
 
 # ---- galvo laser (X = CH1, Y = CH2 on the Rigol DG1022Z) ----
-# The galvo_node owns the DG1022Z driver and exposes its methods over awg/call;
-# we call update(ch, val) through the scopio_client SDK. The node runs dcinit()
-# on connect (DC mode + outputs on), so update() positions the mirror right
-# away. The wavegen buffer is small, so the UI sends ONE update per button
-# press -- never on slider drag.
+# One sequenced move per button press, never on slider drag: the AWG's buffer is tiny.
 _galvo = {"x": 0.0, "y": 0.0}     # last commanded volts, for display
 GALVO_V_MIN, GALVO_V_MAX = -5.0, 5.0
 
@@ -520,7 +520,15 @@ def _galvo_connected():
 @app.route("/galvo/status")
 @login_required
 def galvo_status():
-    return jsonify({"connected": _galvo_connected(), "x": _galvo["x"], "y": _galvo["y"]})
+    """Where the mirrors are after every client's writes; position() sends no SCPI."""
+    connected = _galvo_connected()
+    if connected:
+        try:
+            pos = scope.galvo.call("position")
+            _galvo["x"], _galvo["y"] = float(pos["x"]), float(pos["y"])
+        except (ScopioError, KeyError, TypeError, ValueError):
+            pass          # awg/status stays the authority on being connected
+    return jsonify({"connected": connected, "x": _galvo["x"], "y": _galvo["y"]})
 
 
 @app.route("/galvo/update", methods=["POST"])
@@ -533,25 +541,22 @@ def galvo_update():
     except (TypeError, ValueError):
         return jsonify({"error": "x and y must be numbers"}), 400
     try:
-        scope.galvo.call("update", 1, x)      # DG1022Z.update(ch=1, val=x)
-        scope.galvo.call("update", 2, y)      # DG1022Z.update(ch=2, val=y)
+        # Sequenced, never two back-to-back update()s: channel switches and +/-2 V crossings need settling.
+        moved = scope.galvo.move_xy(x=x, y=y)
     except ScopioError as e:
         return jsonify({"error": str(e)}), 503
-    _galvo["x"], _galvo["y"] = x, y
-    return jsonify({"connected": _galvo_connected(), "x": x, "y": y})
+    _galvo["x"], _galvo["y"] = moved["x"], moved["y"]
+    return jsonify({"connected": _galvo_connected(), "x": moved["x"], "y": moved["y"],
+                    "moved": moved["moved"], "range_switched": moved["range_switched"]})
 
 
 # ---- sample temperature (Wavelength TC10 LAB) ----
-# temperature_node owns the TC10LAB driver and exposes it over temperature/call.
-# TWO separate commands, exactly like the instrument: set_setpoint only stores a
-# target; output(True) is what actually drives the TEC. The reading comes from
-# the cached status topic, so polling the UI costs the instrument nothing.
+# Two commands, like the instrument: set_setpoint only stores, output(True) drives.
 TEMP_MIN, TEMP_MAX = -20.0, 120.0
 
 
 def _num(v):
-    """NaN/inf -> None. The node publishes NaN while disconnected, and NaN is
-    not valid JSON -- json.dumps emits a bare `NaN` that JSON.parse rejects."""
+    """NaN/inf -> None: a bare NaN is not valid JSON."""
     try:
         v = float(v)
     except (TypeError, ValueError):
@@ -616,29 +621,34 @@ def _next_index(folder):
     return (max(nums) + 1) if nums else 1
 
 
-def _record_loop(path, fps, duration):
-    """Write the ingested JPEG stream to an MP4 until stopped / duration up.
+def _release_queue(frames):
+    """Stop feeding `frames`, only if it is still the live queue (a late writer must not cut off the next)."""
+    with state.lock:
+        if state.rec_queue is frames:
+            state.rec_queue = None
 
-    ONE written frame per INGESTED frame -- it waits on jpeg_seq, exactly like
-    /video_feed. Sampling state.jpeg on a timer instead writes the same frame
-    twice when the camera runs slower than fps and skips frames when it runs
-    faster, so the clip's timebase stops matching real time. That timebase IS
-    the measurement in any motion analysis done on the footage later.
-    """
+
+def _record_loop(path, fps, duration):
+    """Write one MP4 frame per ingested frame, in order: the frame count is the clip's timebase."""
+    # Install the queue FIRST, so nothing that arrives while cv2 loads is lost.
+    frames = queue.Queue(maxsize=REC_QUEUE_FRAMES)
+    with state.lock:
+        state.rec_queue, state.rec_dropped = frames, 0
     import cv2
     import numpy as np
-    writer, written, last_seq = None, 0, -1
+    writer, written = None, 0
     start = time.time()
     try:
-        while not _rec["stop"].is_set():
-            if duration and time.time() - start >= duration:
-                break
-            with state.lock:
-                jpeg, seq = state.jpeg, state.jpeg_seq
-            if jpeg is None or seq == last_seq:
-                time.sleep(0.005)
+        while True:
+            if _rec["stop"].is_set() or (duration and time.time() - start >= duration):
+                # Stop accepting, then drain what had already arrived.
+                _release_queue(frames)
+                if frames.empty():
+                    break
+            try:
+                jpeg = frames.get(timeout=0.05)
+            except queue.Empty:
                 continue
-            last_seq = seq
             frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
             if frame is None:
                 continue
@@ -647,13 +657,16 @@ def _record_loop(path, fps, duration):
                 writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"),
                                          fps, (w, h))
                 if not writer.isOpened():
-                    # VideoWriter reports this ONLY here: write() on a writer
-                    # that never opened is a silent no-op and leaves no file.
+                    # Only isOpened() tells: write() on an unopened writer is a silent no-op.
                     log.error(f"cannot open {path} for writing; recording stopped")
                     return
             writer.write(frame)
             written += 1
     finally:
+        _release_queue(frames)
+        if state.rec_dropped:
+            log.warning(f"recording fell behind and DROPPED {state.rec_dropped} "
+                        "frames; the clip's timebase is not trustworthy")
         if writer is not None:
             writer.release()
         _finish_recording(path, written, time.time() - start)
@@ -680,22 +693,25 @@ def _finish_recording(path, frames, elapsed):
 @login_required
 def set_recording_setting():
     global record_duration
-    d = request.get_json() or {}
-    if d.get("setting") == "duration":
-        v = d.get("value")
-        record_duration = None if not v else max(1, int(v))
-        return "OK"
-    return "Invalid setting", 400
+    d = request.get_json(silent=True) or {}
+    if d.get("setting") != "duration":
+        return jsonify({"error": "Invalid setting"}), 400
+    v = d.get("value")
+    # null = until stopped; a number is at least 1 s, so 0 can never mean "endless".
+    if v is None:
+        record_duration = None
+    else:
+        try:
+            record_duration = max(1, int(v))
+        except (TypeError, ValueError):
+            return jsonify({"error": "duration must be seconds or null"}), 400
+    return jsonify({"duration": record_duration})
 
 
 @app.route("/start_recording", methods=["POST"])
 @login_required
 def start_recording():
-    # The WRITER THREAD is the interlock, not _rec["active"]: the flag is set
-    # False by the thread as it exits, so between /stop_recording returning and
-    # the MP4 actually closing, the flag and reality disagree in both directions
-    # -- a legitimate restart was refused as "already recording", and a second
-    # writer could start while the first still held the file.
+    # The writer thread, not _rec["active"], is the interlock: the flag lags the file closing.
     previous = _rec["thread"]
     if previous is not None and previous.is_alive():
         if not _rec["stop"].is_set():
@@ -706,16 +722,13 @@ def start_recording():
     with state.lock:
         cs, have_frames = state.camera, state.jpeg is not None
     if not have_frames:
-        # Without this the writer is never created, the file never appears, and
-        # the UI counts down a recording that was never happening.
+        # Without frames no writer opens, and the page would count down a recording that never happens.
         return jsonify({"error": "No video from the microscope yet"}), 503
     try:
         folder = _ensure_dir(recordings_dir)
     except OSError as e:
         return jsonify({"error": f"Cannot write to {recordings_dir}: {e}"}), 400
-    # Clamped: fps is the clip's TIMEBASE, and any motion analysis done on the
-    # footage later is only as good as it. A reconnect that delivers a burst of
-    # buffered frames spikes the measured rate well past anything real.
+    # Clamped: fps is the clip's timebase, and a reconnect burst spikes the measured rate.
     measured = state.stream_fps or (cs.get("measured_fps") or cs.get("target_fps")
                                     if cs else 0)
     fps = min(120, max(1, round(measured or 15)))
@@ -737,10 +750,7 @@ def stop_recording():
     if not _rec["active"]:
         return jsonify({"error": "Not recording"}), 400
     _rec["stop"].set()
-    # WAIT for the writer to close the file before answering. Returning early
-    # left /recording_status reporting "recording" for another poll or two --
-    # long enough for the browser to flip the button back to "Stop" and restart
-    # the timer -- and meant the reply could not name the file it just saved.
+    # Wait for the file to close, so the reply names it and the page cannot flip back to "Stop".
     thread = _rec["thread"]
     if thread is not None:
         thread.join(timeout=15.0)
@@ -759,10 +769,7 @@ def recording_status():
 
 
 # ---- where clips are saved ----
-# On the machine running THIS program, not on the Pi and not in the browser:
-# the frames are ingested here, so this is the only disk they can reach. Several
-# people may each run their own UI against one microscope, and each keeps its
-# own folder.
+# On the machine running this program: the only disk the ingested frames can reach.
 def _ensure_dir(path):
     os.makedirs(path, exist_ok=True)
     if not os.access(path, os.W_OK):

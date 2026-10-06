@@ -1,172 +1,162 @@
-# scopio_mcp — the microscope as an MCP server
+# scopio_mcp
 
-Exposes the SCOPIO microscope to **Claude Code** (or any MCP client) as a set of
-tools. It is a thin client of the existing HTTP gateway, built on
-`scopio_client` — exactly like `ui/` and `galvo_draw/`. The gateway and the API
-are unchanged; nothing here is required by the other apps.
+An MCP server that lets Claude (Claude Code, or any MCP client) operate the microscope through 22 tools.
+
+It is a thin client of the gateway, built on `scopio_client`. Nothing else in this repo needs it.
 
 ```
-Claude Code  --stdio/MCP-->  scopio_mcp/server.py  --HTTP-->  gateway (Pi)  -->  ROS 2
+Claude Code  --stdio / MCP-->  scopio_mcp/server.py  --HTTP / WS-->  gateway on the Pi
 ```
 
 ## Setup
 
-Three things, whatever folder you are in: the packages installed, a `.env` with
-the microscope's address and your key, and a `.mcp.json` telling Claude Code to
-start the server.
-
-### In this repo
+Install the SDK and the server's packages into one interpreter, from the repo root:
 
 ```bash
 pip install -e ./scopio_client -r scopio_mcp/requirements.txt
-cp scopio_mcp/.env.example scopio_mcp/.env      # then fill in URL + key
 ```
 
-The repo's `.mcp.json` is already there — start `claude` in the repo root and
-approve the server.
-
-### In a folder of your own
-
-Copy `scopio_mcp/` and `scopio_client/` into it (keep them side by side — the
-install below links to the SDK in place), then:
+Create the config, from the repo root (Windows):
 
 ```bash
-cd <your folder>
-python -m venv .venv && .venv\Scripts\activate         # macOS/Linux: source .venv/bin/activate
-pip install -e ./scopio_client -r scopio_mcp/requirements.txt
-copy scopio_mcp\.env.example scopio_mcp\.env           # then fill in URL + key
-
-claude mcp add -s project scopio -- .venv\Scripts\python.exe scopio_mcp\server.py
-claude
+copy scopio_mcp\.env.example scopio_mcp\.env
 ```
 
-`claude mcp add` writes the `.mcp.json` for you. Point it at **the interpreter
-that has the requirements** — a bare `python` only works if that is already the
-one on your PATH, which it is not inside a venv you did not activate. Everything
-is relative to that folder, so the whole thing is copyable and committable
-(minus `.env` and `recordings/`).
-
-### The key
-
-`.env` sits next to `server.py` and takes the same variables as the other
-clients. Real environment variables win over it, so CI can set them instead.
-
-```
-SCOPIO_URL=http://<pi-ip>:8000
-SCOPIO_API_KEY=<mint on the Pi with ros2_ws/scripts/generate_api_key.py>
-```
-
-Mint the key **on the Pi**, once per person or app:
+Or on macOS / Linux:
 
 ```bash
-python3 ros2_ws/scripts/generate_api_key.py alice     # prints the key
+cp scopio_mcp/.env.example scopio_mcp/.env
 ```
 
-The gateway hot-reloads its key file, so no restart. Keep `.env` out of git.
+Set `SCOPIO_URL` (`http://<pi-ip>:8000`) and `SCOPIO_API_KEY` in it. The key is minted on the Pi with `python3 ros2_ws/scripts/generate_api_key.py <name>`.
+`.env` sits next to `server.py`; a real environment variable wins over it.
 
-### Check it
+**In this repo**, `.mcp.json` already registers the server:
 
-Run `/mcp` in Claude Code — the tools appear as `scopio - <name>`. Then ask for
-`status`: it answers with live telemetry if the Pi is up, and says exactly what
-is missing if it is not.
+```json
+{"mcpServers": {"scopio": {"command": "python", "args": ["scopio_mcp/server.py"]}}}
+```
 
-Want the microscope to run an experiment on its own overnight?
-**[TUTORIAL.md](TUTORIAL.md)** walks from here to an unattended campaign.
+It runs from the repo root, with a bare `python`. That `python` must be the interpreter you installed into: start Claude Code with the venv activated, or replace `"python"` with the absolute path of the venv's interpreter.
+
+**In another folder**, register the server there with absolute paths. Run this from that folder:
+
+```bash
+claude mcp add -s project scopio -- <absolute path to the venv's python> <absolute path to scopio-apps>/scopio_mcp/server.py
+```
+
+`-s project` writes a `.mcp.json` in that folder. Recordings then land in *that* folder's `recordings/`.
+
+**Check it**: start `claude`, approve the server, and run `/mcp`. Then ask for `status`: it answers with live telemetry, or says what is missing.
 
 ## Tools
 
-| Tool | What it does |
-|---|---|
-| `describe_instrument` | Live capability map. Start here — see [Discovery](#discovery). |
-| `status` | Health plus latest stage/camera/temperature/AWG/relay/calibration telemetry. |
-| `call_service` | Any ROS service by path (`stage/jog`, `calibration/set`, ...). |
-| `send_goal` | Long actions: `camera/autofocus`, `stage/move_path`, `scan_region`. |
-| `stage_move` | Relative or absolute stage moves, in steps. |
-| `camera_controls` | Read or partially write camera settings. |
-| `grab_frame` | One frame, downscaled, returned as an image Claude can *see*. |
-| `white_balance` | One-shot AWB, then locked. Run it when the light changes. |
-| `focus_metric` | Cheap sharpness number for focus sweeps. |
-| `record_clip` | Record N seconds to `recordings/<name>/00000.jpg…` + measured fps. |
-| `instrument_call` | Any driver method on `galvo` or `temperature`. |
-| `laser` | Switch the laser relay, or read it back. |
-| `galvo_scpi` | One raw SCPI command to the AWG (`?` ⇒ query). |
+Generic tools reach everything, including hardware added later. Task tools do common jobs in one call and follow the hardware rules for you.
 
-## Discovery
+| Tool | Arguments | Returns |
+|---|---|---|
+| `describe_instrument` | `subject=None` | No subject: the index of every service, topic, action and instrument (with `connected`). `'stage/jog'`: that schema. `'galvo'`: every driver method. `'galvo.sin'`: methods matching `sin` |
+| `status` | `topic=None` | Health plus every cached telemetry topic, or one `{topic, entry}` |
+| `call_service` | `path, body=None, timeout=10.0` | The service's response fields |
+| `send_goal` | `action, goal=None, wait=True, timeout=600.0` | `{status, result}`; with `wait=False`, `{goal_id, ...}` at once |
+| `goal` | `goal_id, cancel=False, wait_s=0.0` | `{goal_id, action, done, feedback}`, plus `status`/`result` or `error` once finished (reported once) |
+| `read_topic` | `topic, count=1, timeout_s=5.0` | The next `count` (≤ 50) messages: `{topic, messages, complete}` |
+| `publish` | `topic, msg, msg_type=None` | `{published}` |
+| `instrument_call` | `instrument, method, args=None, kwargs=None` | The driver method's return value |
+| `stage_move` | `dx=0, dy=0, dz=0, absolute=False, grab=False, max_width=800` | The position once stopped. With `grab=True`: the position, the frame geometry and an image |
+| `autofocus` | `z_range=2000, steps=15, settle_s=0.2` | `{status, result}` with `best_z` and `best_score` |
+| `galvo_move` | `x=None, y=None, axis_settle_s=None, range_settle_s=None` | `{x, y, moved, range_switched, waited_s}`, once settled |
+| `galvo_scpi` | `command` | A query (ending in `?`) returns the reply; a write returns `"ok"` |
+| `grab_frame` | `max_width=800, roi=None, discard=0, save_as=None` | The geometry (`frame`, `shown`, `roi`, `saved`) and an image. `roi=[x, y, w, h]` crops first |
+| `record_clip` | `seconds=10.0, name=None` | `{dir, abs_dir, frames, seconds, fps}`, fps **measured**. At most 600 s |
+| `camera_controls` | `settings=None` | The camera settings, after writing only the ones given |
+| `camera_mode` | `mode=None` | `{mode, width, height, framerate, modes}`; `'detail'` or `'fast'` switches |
+| `white_balance` | — | `{red_gain, blue_gain}` |
+| `focus_metric` | — | `{metric}`; compare only within one scene |
+| `calibration` | `um_per_px=None, steps_per_um_x=None, steps_per_um_y=None, steps_per_um_z=None` | `{um_per_px_now, mode, frame, stored}`. Setting `um_per_px` records the running mode's geometry with it |
+| `temperature` | `celsius=None, enable=None` | `{temperature, setpoint, output_on, in_tolerance, faults, connected, note}`. `celsius` alone also **enables** the output |
+| `laser` | `on=None` | `{on}` (`null` = unknown, treat as ON), or `{on, message}` after switching |
+| `wait` | `seconds` | `{waited_s}`, at most 3600 |
 
-Nothing in this server hard-codes what the microscope can do. Twelve of the
-thirteen tools are transport; `describe_instrument` is the map, and it is built
-from the **live** ROS graph and the **live** driver classes on every call. Add a
-node on the Pi or a method to a driver, and an agent can use it the same
-minute — no change here, no change to the gateway, no change to the SDK.
+`describe_instrument`, `status`, `read_topic`, `focus_metric` and `wait` are marked read-only.
 
-It answers in two levels, because the whole map is far too big for one reply
-(the two driver classes are ~240 methods, ~7k tokens, before any schemas):
+## Design
 
+- **The brief is what the agent reads.** `INSTRUCTIONS` in `server.py` is sent as the server's standing instructions: units, directions, the instrument rules, what does not exist, and what to do when things fail. The `WHAT` strings and every tool docstring are sent as tool descriptions. **Update them when the hardware changes.** The tests check that the key rules are still in the brief.
+- **Discovery, not a list.** Instruments are every `InstrumentCall` service in the live graph, and their methods come from the driver class. A new node or driver method needs no edit here. `galvo` is an alias for the `awg` node.
+- **Long tools are async.** `send_goal`, `goal`, `autofocus` and `wait` don't block the server. Interrupting one, or its timeout, cancels the goal on the Pi.
+- **Lazy connection.** The server registers without touching the Pi. An unreachable microscope is a tool error, not a crash.
+- **Recordings land in the client's working directory**: `recordings/<name>/00000.jpg ...` for clips and `recordings/frames/<name>.jpg` for saved frames, never next to the server and never on the Pi. That is what lets the agent read them back with its own file tools. Names are reduced to a single path component.
+
+## Unattended runs
+
+By default Claude Code asks before each tool call, so an unattended run stops at the first one. An allowlist in `.claude/settings.json` in the working folder removes the prompts:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "mcp__scopio__status",
+      "mcp__scopio__describe_instrument",
+      "mcp__scopio__read_topic",
+      "mcp__scopio__grab_frame",
+      "mcp__scopio__focus_metric",
+      "mcp__scopio__record_clip",
+      "mcp__scopio__camera_controls",
+      "mcp__scopio__camera_mode",
+      "mcp__scopio__white_balance",
+      "mcp__scopio__calibration",
+      "mcp__scopio__stage_move",
+      "mcp__scopio__autofocus",
+      "mcp__scopio__send_goal",
+      "mcp__scopio__goal",
+      "mcp__scopio__wait"
+    ]
+  }
+}
 ```
-describe_instrument()              index: every service, topic and action BY NAME,
-                                   plus each instrument and whether it is connected
-describe_instrument('stage/jog')   the field schema of that one service
-                                   (topics and actions too; either 'stage/jog'
-                                   or '/scopio/stage/jog' works)
-describe_instrument('galvo')       every driver method on the DG1022Z, with
-                                   signature and one-line doc
-describe_instrument('galvo.sin')   only the ones matching 'sin'
+
+Anything left off the list makes the run stop and wait for you. That is deliberate:
+
+- `laser`, `temperature`, `galvo_move` and `publish` drive hardware that can hurt a sample or a person, so the operator decides on each one. `laser` is its own tool precisely so it can be withheld on its own.
+- `call_service`, `instrument_call` and `galvo_scpi` are escape hatches that reach the same hardware (`call_service("relay/set", ...)` switches the laser). Allow them only for a campaign that needs them, and know they reach everything.
+
+To run a campaign over hours, start Claude again and again with the same instruction, each run doing one step and writing what happened to a notebook file it reads back next time. A fresh context each run does not degrade. For example, in PowerShell, stopped by creating a file named `STOP`:
+
+```powershell
+$prompt = 'Read CLAUDE.md and NOTEBOOK.md. Do the next single step of the campaign, append what happened to NOTEBOOK.md, then stop.'
+while (-not (Test-Path STOP)) {
+    claude -p $prompt
+    Start-Sleep -Seconds 30
+}
 ```
 
-So the usual loop is: index once (~600 tokens), drill into the two or three
-things this experiment needs, then work. Instrument methods are introspected
-from the **class**, so they list correctly even while that instrument is
-unplugged — `connected: false` in the index tells you the difference between
-"this capability does not exist" and "that box is switched off".
+Before leaving it alone: **nothing on the Pi enforces range limits** on the stage, temperature or galvo. A limit written only in a prompt is not a limit.
 
-The server also ships standing `instructions` (shown to the model once at
-connect) covering the three rules that are not guessable from a tool schema:
-the Pi never analyses, always use `record_clip`'s **measured** fps, and one node
-reporting `connected: false` does not mean the microscope is down.
+## Tests
 
-## Where recordings go
+The tests run every tool against the mock gateway from `scopio_client`'s test, plus a real stdio registration with the microscope deliberately unreachable. No Pi needed.
 
-`record_clip` writes to `recordings/<name>/` **in the client's working
-directory** — the folder you started Claude Code in — never next to this server.
-That is what lets the agent read back frames it just recorded with its own file
-tools, and it keeps this repo clean when the two live apart. Add `recordings/`
-to the working folder's `.gitignore`.
-
-## Test
+Install the test packages, from anywhere:
 
 ```bash
-pip install fastapi uvicorn websockets       # the mock gateway
-python scopio_mcp/test_scopio_mcp.py         # no microscope needed
+pip install pytest fastapi uvicorn websockets
 ```
 
-Two checks, no hardware and no Pi:
+Run them from `scopio_mcp/`:
 
-- **registration** — starts `server.py` as a real MCP client would, over stdio,
-  with the microscope deliberately unreachable, and asserts the handshake
-  succeeds and the tool set is exactly what this README lists. Registering must
-  never depend on the rig being switched on, or a powered-down microscope looks
-  like a broken install.
-- **behaviour** — calls every tool against the mock gateway from
-  `scopio_client`'s test, including that the discovery index stays an index.
+```bash
+cd scopio_mcp
+```
 
-Run it after touching `server.py` or bumping the `mcp` SDK. `websockets` is
-needed because uvicorn answers WebSocket upgrades with a 404 without it.
+```bash
+python -m pytest -q
+```
 
-## Supported `mcp` versions
+Run them after touching `server.py` or upgrading `mcp`. Both `mcp` generations are supported: 1.x (`mcp.server.fastmcp.FastMCP`) and 2.x (`mcp.server.mcpserver.MCPServer`). `server.py` imports whichever is installed.
 
-Both generations: 1.x (`mcp.server.fastmcp.FastMCP`) and 2.x
-(`mcp.server.mcpserver.MCPServer`). `server.py` imports whichever is installed —
-the decorator, `run()` and `Image` surface it uses is identical across the
-rename, so you never have to match the SDK to the server.
+## Next
 
-## Safety
-
-`call_service`, `instrument_call` and `galvo_scpi` are unrestricted by design —
-they mirror the gateway's generic surface. `laser` is a separate tool for one
-reason: an allowlist (see [TUTORIAL.md](TUTORIAL.md) step 5) can then permit or
-withhold the laser on its own, which it cannot do for a capability that is only
-reachable through a generic escape hatch.
-
-The ROS nodes enforce **no range limits** on stage, temperature or AWG. Add
-clamps in the nodes (and/or scoped API keys in the gateway) before running an
-agent unattended; a limit enforced only by a prompt is not a limit.
+- [../docs/HARDWARE_RULES.md](../docs/HARDWARE_RULES.md): the rules the brief carries.
+- [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#the-mcp-server-scopio_mcp): how the server is built.
+- [../docs/TROUBLESHOOTING.md](../docs/TROUBLESHOOTING.md#the-mcp-server-does-not-load): when it does not load.

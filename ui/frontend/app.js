@@ -3,13 +3,15 @@
         const statusEl = $('status');
         const mobileStatus = $('mobileStatus');
         const msg = t => { messageDiv.textContent = t; };
-        const NATIVE_W = 640, NATIVE_H = 480;
+        // The running frame size: it changes with the sensor mode, and overlays and the scale use it.
+        let NATIVE_W = 640, NATIVE_H = 480;
 
         async function request(path, options = {}) {
             const response = await fetch(path, { cache: 'no-store', ...options });
             if (response.ok) return response;
-            // Unwrap {"error": ...} here, once, so every caller's catch shows the
-            // reason instead of a raw JSON blob in the message bar.
+            // 401 = the session expired (the UI server restarted): go and log in.
+            if (response.status === 401) { location.href = '/login'; throw new Error('Session expired'); }
+            // Unwrap {"error": ...} once, so every caller shows the reason.
             const body = await response.text();
             let detail = body;
             try { detail = JSON.parse(body).error || body; } catch (_) {}
@@ -20,9 +22,7 @@
         });
 
         // ===== Splash =====
-        // Hide shortly after the DOM is ready. Do NOT wait for window 'load':
-        // the MJPEG video <img> stream never finishes loading (and produces
-        // nothing when no camera is attached), which would pin the splash open.
+        // Hide after DOM ready, not 'load': the MJPEG <img> never finishes loading.
         (function hideSplash() {
             const go = () => setTimeout(() => $('splash').classList.add('hidden'), 1200);
             if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go);
@@ -68,6 +68,10 @@
             btn.addEventListener('pointercancel', stop);
         });
         window.addEventListener('pointerup', () => { [...pHeld].forEach(d => holdStop(pHeld, d)); });
+        // A key held across a focus loss never gets its keyup: release every held direction.
+        function releaseAll() { [...pHeld].forEach(d => holdStop(pHeld, d)); [...kHeld].forEach(d => holdStop(kHeld, d)); }
+        window.addEventListener('blur', releaseAll);
+        document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
 
         const keyMap = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', PageUp: 'page_up', PageDown: 'page_down' };
         document.addEventListener('keydown', e => {
@@ -109,7 +113,9 @@
         const totalSeconds = () => Math.max(0,
             (parseInt(durH.value || 0, 10)) * 3600 + (parseInt(durM.value || 0, 10)) * 60 + (parseInt(durS.value || 0, 10)));
         async function pushDuration() {
-            try { await postJSON('/set_recording_setting', { setting: 'duration', value: infinite ? 0 : totalSeconds() }); }
+            // null = until stopped; a finite length is at least 1 s.
+            const value = infinite ? null : Math.max(1, totalSeconds());
+            try { await postJSON('/set_recording_setting', { setting: 'duration', value }); }
             catch (e) { msg(e.message); }
         }
         [durH, durM, durS].forEach(b => b.addEventListener('change', () => {
@@ -153,8 +159,7 @@
         async function toggleRecording() {
             if (isRecording) {
                 let saved = '';
-                // Resolves only once the file is closed, so the button never
-                // flips back to "Stop" on the next status poll.
+                // Resolves once the file is closed, so the button never flips back to "Stop".
                 try { saved = (await (await request('/stop_recording', { method: 'POST' })).json()).filename || ''; }
                 catch (e) { msg('Stop failed: ' + e.message); }
                 exitRecordingUI(saved ? 'Saved ' + saved : 'Recording stopped.');
@@ -184,22 +189,25 @@
         //  Calibration (autofocus / white balance)
         // ============================================================
         const autofocusBtn = $('autofocusBtn'), whiteBalanceBtn = $('whiteBalanceBtn');
+        // Resolves with how the job ended ({label, ok, message}), or null on timeout.
         async function waitForCalibration(timeoutSec = 120) {
             for (let i = 0; i < timeoutSec; i++) {
                 await new Promise(r => setTimeout(r, 1000));
-                try { if (!(await (await request('/calibration_status')).json()).running) return true; } catch (e) {}
+                try {
+                    const d = await (await request('/calibration_status')).json();
+                    if (!d.running) return d.last;
+                } catch (e) {}
             }
-            return false;
+            return null;
         }
         async function runCalibration(endpoint, button, label) {
             autofocusBtn.disabled = true; whiteBalanceBtn.disabled = true; button.classList.add('busy');
             msg(label + ' started…');
             try {
-                const resp = await fetch(endpoint, { method: 'POST' });
-                const data = await resp.json();
-                if (!resp.ok || data.error) throw new Error(data.error || resp.statusText);
-                const finished = await waitForCalibration();
-                msg(finished ? label + ' complete.' : label + ' is taking unusually long — check the server log.');
+                await request(endpoint, { method: 'POST' });
+                const last = await waitForCalibration();
+                if (!last) msg(label + ' is taking unusually long — check the server log.');
+                else msg(last.ok ? `${label} complete: ${last.message}.` : `${label} failed: ${last.message}`);
             } catch (e) { msg(label + ' failed: ' + e.message); }
             finally { autofocusBtn.disabled = false; whiteBalanceBtn.disabled = false; button.classList.remove('busy'); }
         }
@@ -212,10 +220,11 @@
         async function pollTelemetry() {
             try {
                 const d = await (await request('/telemetry')).json();
-                $('posX').textContent = d.position.x;
-                $('posY').textContent = d.position.y;
-                $('posZ').textContent = d.position.z;
-                $('fpsVal').textContent = d.fps ? d.fps.toFixed(1) : '—';
+                // null = the stage has not reported; "0" would read as a position.
+                const show = v => (v === null || v === undefined) ? '—' : v;
+                $('posX').textContent = show(d.position.x);
+                $('posY').textContent = show(d.position.y);
+                $('posZ').textContent = show(d.position.z);
             } catch (e) {}
         }
         setInterval(pollTelemetry, 1000); pollTelemetry();
@@ -223,8 +232,12 @@
         async function refreshStatus() {
             try {
                 const d = await (await request('/status')).json();
-                const txt = d.controller_connected ? 'Controller online' : 'Controller unavailable';
-                statusEl.textContent = txt; statusEl.className = 'status ' + (d.controller_connected ? 'ok' : 'bad');
+                // The microscope first, then the stage: a bad key must not read as a stage fault.
+                const ok = d.scope_reachable && d.controller_connected;
+                const txt = !d.scope_reachable ? 'Microscope unreachable'
+                          : d.controller_connected ? 'Controller online' : 'Stage unavailable';
+                statusEl.textContent = txt; statusEl.className = 'status ' + (ok ? 'ok' : 'bad');
+                statusEl.title = d.scope_error || '';
                 if (mobileStatus) mobileStatus.textContent = txt;
             } catch (e) {
                 statusEl.textContent = 'Offline'; statusEl.className = 'status bad';
@@ -266,7 +279,9 @@
         const streamImg = $('stream'), toolBanner = $('toolBanner');
         const calibrateBtn = $('calibrateBtn'), measureBtn = $('measureBtn');
         const scaleReadout = $('scaleReadout'), measureResult = $('measureResult');
-        let calibration = { um_per_px: null };
+        let calibration = { um_per_px: null, um_per_px_width: 0, um_per_px_window: 0 };
+        // Sensor pixels across the frame; the scale depends on NATIVE_WINDOW / NATIVE_W.
+        let NATIVE_WINDOW = 0;
         let tool = null;            // 'calibrate' | 'measure' | 'review' | null
         let points = [];            // native-pixel coords {x,y}
         let frozenCanvas = null;
@@ -297,31 +312,44 @@
             const nf = f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10;
             return nf * Math.pow(10, exp);
         }
-        function drawScaleBar(rect) {
-            const targetDisp = rect.cw * 0.18;
-            const targetUm = (targetDisp / rect.scale) * calibration.um_per_px;
-            const um = niceNumber(targetUm);
-            const dispLen = (um / calibration.um_per_px) * rect.scale;
-            const x0 = rect.ox + 16, y0 = rect.oy + rect.ch - 18;
-            octx.strokeStyle = '#fff'; octx.fillStyle = '#fff'; octx.lineWidth = 3;
-            octx.beginPath();
-            octx.moveTo(x0, y0); octx.lineTo(x0 + dispLen, y0);
-            octx.moveTo(x0, y0 - 6); octx.lineTo(x0, y0 + 6);
-            octx.moveTo(x0 + dispLen, y0 - 6); octx.lineTo(x0 + dispLen, y0 + 6);
-            octx.stroke();
-            const label = um >= 1000 ? (um / 1000) + ' mm' : um + ' µm';
-            octx.font = '600 13px Inter, sans-serif'; octx.textAlign = 'center';
-            octx.lineWidth = 3; octx.strokeStyle = 'rgba(0,0,0,.6)';
-            octx.strokeText(label, x0 + dispLen / 2, y0 - 10);
-            octx.fillText(label, x0 + dispLen / 2, y0 - 10);
+        // um/px of the running frame, by window/width like convert_um_per_px(); missing data -> unconverted.
+        function umPerPx() {
+            if (!calibration.um_per_px) return null;
+            const calW = calibration.um_per_px_width, calWin = calibration.um_per_px_window;
+            if (!calW || !calWin || !NATIVE_W || !NATIVE_WINDOW) return calibration.um_per_px;
+            return calibration.um_per_px * (NATIVE_WINDOW / NATIVE_W) / (calWin / calW);
         }
-        function drawMeasure(rect) {
+        // One drawing path for the letterboxed overlay and, at 1:1, the screenshot.
+        function drawScaleBar(ctx, rect) {
+            const upp = umPerPx();
+            const targetDisp = rect.cw * 0.18;
+            const targetUm = (targetDisp / rect.scale) * upp;
+            const um = niceNumber(targetUm);
+            const dispLen = (um / upp) * rect.scale;
+            const x0 = rect.ox + 16, y0 = rect.oy + rect.ch - 18;
+            ctx.strokeStyle = '#fff'; ctx.fillStyle = '#fff'; ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(x0, y0); ctx.lineTo(x0 + dispLen, y0);
+            ctx.moveTo(x0, y0 - 6); ctx.lineTo(x0, y0 + 6);
+            ctx.moveTo(x0 + dispLen, y0 - 6); ctx.lineTo(x0 + dispLen, y0 + 6);
+            ctx.stroke();
+            const label = um >= 1000 ? (um / 1000) + ' mm' : um + ' µm';
+            ctx.font = '600 13px Inter, sans-serif'; ctx.textAlign = 'center';
+            ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.6)';
+            ctx.strokeText(label, x0 + dispLen / 2, y0 - 10);
+            ctx.fillText(label, x0 + dispLen / 2, y0 - 10);
+        }
+        function drawMeasure(ctx, rect) {
             const pts = points.map(p => toDisp(rect, p));
-            octx.fillStyle = '#6ee7b7'; octx.strokeStyle = '#6ee7b7'; octx.lineWidth = 2;
-            pts.forEach(p => { octx.beginPath(); octx.arc(p.x, p.y, 5, 0, 7); octx.fill(); });
+            ctx.fillStyle = '#6ee7b7'; ctx.strokeStyle = '#6ee7b7'; ctx.lineWidth = 2;
+            pts.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, 7); ctx.fill(); });
             if (pts.length === 2) {
-                octx.beginPath(); octx.moveTo(pts[0].x, pts[0].y); octx.lineTo(pts[1].x, pts[1].y); octx.stroke();
+                ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.stroke();
             }
+        }
+        function drawAnnotations(ctx, rect) {
+            if (umPerPx()) drawScaleBar(ctx, rect);
+            if (points.length) drawMeasure(ctx, rect);
         }
         function drawOverlay() {
             octx.clearRect(0, 0, overlay.width, overlay.height);
@@ -331,16 +359,19 @@
                 octx.fillStyle = 'rgba(6,14,10,.28)';
                 octx.fillRect(rect.ox, rect.oy, rect.cw, rect.ch);
             }
-            if (calibration.um_per_px) drawScaleBar(rect);
-            if (points.length) drawMeasure(rect);
+            drawAnnotations(octx, rect);
         }
 
-        function freezeFrame() {
-            frozenCanvas = document.createElement('canvas');
-            frozenCanvas.width = NATIVE_W; frozenCanvas.height = NATIVE_H;
-            try { frozenCanvas.getContext('2d').drawImage(streamImg, 0, 0, NATIVE_W, NATIVE_H); }
-            catch (e) { frozenCanvas = null; }
+        // The frame the operator sees (held or live), as a canvas: measuring and screenshots use it.
+        function currentFrame() {
+            const src = held ? heldCanvas : streamImg;
+            const c = document.createElement('canvas');
+            c.width = NATIVE_W; c.height = NATIVE_H;
+            try { c.getContext('2d').drawImage(src, 0, 0, NATIVE_W, NATIVE_H); }
+            catch (e) { return null; }
+            return c;
         }
+        function freezeFrame() { frozenCanvas = currentFrame(); }
         function setBanner(text) { toolBanner.textContent = text; toolBanner.classList.toggle('show', !!text); }
 
         function startTool(which) {
@@ -381,8 +412,9 @@
                 $('calibUm').focus();
             } else {
                 let txt = `${px.toFixed(1)} px`;
-                if (calibration.um_per_px) {
-                    const um = px * calibration.um_per_px;
+                const upp = umPerPx();
+                if (upp) {
+                    const um = px * upp;
                     txt += um >= 1000 ? ` · ${(um / 1000).toFixed(3)} mm` : ` · ${um.toFixed(2)} µm`;
                 } else {
                     txt += ' · (not calibrated)';
@@ -401,7 +433,10 @@
             const um = parseFloat($('calibUm').value);
             if (!(um > 0)) { $('calibUm').focus(); return; }
             try {
-                const rec = await (await postJSON('/set_calibration', { pixels: pendingCalibPx, micrometres: um })).json();
+                // The width and window travel with the scale, or it is unconvertible.
+                const rec = await (await postJSON('/set_calibration',
+                    { pixels: pendingCalibPx, micrometres: um,
+                      width: NATIVE_W, window: NATIVE_WINDOW })).json();
                 if (rec.error) throw new Error(rec.error);
                 calibration = rec;
                 updateScaleReadout();
@@ -413,18 +448,16 @@
         $('calibUm').addEventListener('keydown', e => { if (e.key === 'Enter') $('calibSave').click(); });
 
         function updateScaleReadout() {
-            if (calibration.um_per_px) {
-                scaleReadout.textContent = `Scale: ${calibration.um_per_px.toFixed(4)} µm/px`
-                    + (calibration.ref_micrometres ? `  (${calibration.ref_micrometres} µm = ${calibration.ref_pixels.toFixed(0)} px)` : '');
-            } else {
-                scaleReadout.textContent = 'Not calibrated';
-            }
+            const upp = umPerPx();
+            scaleReadout.textContent = upp
+                ? `Scale: ${upp.toFixed(4)} µm/px  at ${NATIVE_W}×${NATIVE_H}`
+                : 'Not calibrated';
             drawOverlay();
         }
 
-        calibrateBtn.addEventListener('click', async () => {
+        // Setting the scale works on a still and leaves a running recording alone.
+        calibrateBtn.addEventListener('click', () => {
             if (tool === 'calibrate') { cancelTool(); return; }
-            if (isRecording) { try { await request('/stop_recording', { method: 'POST' }); exitRecordingUI('Recording stopped for calibration.'); } catch (e) {} }
             startTool('calibrate');
         });
         measureBtn.addEventListener('click', () => { tool === 'measure' || tool === 'review' ? cancelTool() : startTool('measure'); });
@@ -438,26 +471,102 @@
         resizeOverlay();
 
         // ============================================================
+        //  Freeze / screenshot
+        // ============================================================
+        // Freeze holds the view only: the stream and any recording carry on.
+        const freezeBtn = $('freezeBtn'), shotBtn = $('shotBtn');
+        const heldCanvas = $('heldFrame'), heldCtx = heldCanvas.getContext('2d');
+        let held = false;
+
+        function setHeld(on) {
+            if (on) {
+                heldCanvas.width = NATIVE_W; heldCanvas.height = NATIVE_H;
+                try { heldCtx.drawImage(streamImg, 0, 0, NATIVE_W, NATIVE_H); }
+                catch (e) { msg('No frame to freeze yet.'); return; }
+            }
+            held = on;
+            heldCanvas.classList.toggle('show', held);
+            freezeBtn.classList.toggle('armed', held);
+            freezeBtn.textContent = held ? 'Live' : 'Freeze';
+            setBanner(held ? 'Frame held — press Live to resume' : '');
+        }
+        freezeBtn.addEventListener('click', () => setHeld(!held));
+
+        shotBtn.addEventListener('click', async () => {
+            const frame = currentFrame();
+            if (!frame) { msg('No frame to save yet.'); return; }
+            // Burn the annotations in, drawn fresh at 1:1 (stretching the overlay would add its letterbox).
+            drawAnnotations(frame.getContext('2d'),
+                            { scale: 1, ox: 0, oy: 0, cw: NATIVE_W, ch: NATIVE_H });
+            shotBtn.disabled = true;
+            try {
+                const blob = await new Promise(r => frame.toBlob(r, 'image/jpeg', 0.95));
+                const d = await (await request('/screenshot', {
+                    method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob
+                })).json();
+                msg('Saved ' + d.filename);
+            } catch (e) { msg('Screenshot failed: ' + e.message); }
+            finally { shotBtn.disabled = false; }
+        });
+
+        // ============================================================
+        //  Sensor mode (resolution vs frame rate)
+        // ============================================================
+        const modeReadout = $('modeReadout');
+        const modeBtns = [...document.querySelectorAll('.mode-btn')];
+        let lastMode = null;        // the last reply, to repaint after a switch
+
+        function paintMode(d) {
+            lastMode = d;
+            const spec = (d.modes || {})[d.mode] || {};
+            modeBtns.forEach(b => {
+                b.classList.toggle('active', b.dataset.mode === d.mode);
+                b.disabled = !(d.modes || {})[b.dataset.mode];
+            });
+            if (d.width) {
+                // Overlay and scale are in these pixels: update both before the next draw.
+                NATIVE_W = d.width; NATIVE_H = d.height;
+                NATIVE_WINDOW = d.window || 0;
+                resizeOverlay(); updateScaleReadout();
+            }
+            modeReadout.textContent = d.width
+                ? `${d.width}×${d.height} · ${spec.fps || '?'} fps`
+                  + (spec.full_fov === false ? ' · cropped' : '')
+                : '—';
+        }
+        modeBtns.forEach(btn => btn.addEventListener('click', async () => {
+            if (btn.classList.contains('active')) return;
+            modeBtns.forEach(b => b.disabled = true);
+            msg('Switching sensor mode…');
+            try {
+                paintMode(await (await postJSON('/camera/mode', { mode: btn.dataset.mode })).json());
+                msg('Sensor mode: ' + btn.dataset.mode);
+            } catch (e) { msg('Mode switch failed: ' + e.message); }
+            // Repaint rather than enable all: a mode this camera lacks stays disabled.
+            finally { if (lastMode) paintMode(lastMode); else modeBtns.forEach(b => b.disabled = false); }
+        }));
+        request('/camera/mode').then(r => r.json()).then(paintMode).catch(() => {});
+
+        // ============================================================
         //  Galvo laser  (X = CH1, Y = CH2)
         // ============================================================
-        // The wavegen buffer is tiny, so we DELIBERATELY do not stream on slider
-        // drag: moving a slider only stages a value in its number box. Nothing
-        // reaches the instrument until the operator clicks "Update Galvo", which
-        // sends exactly one update() per channel.
+        // Sliders only stage a value (the AWG's buffer is tiny); Update Galvo sends one sequenced move.
         const galvoX = $('galvoX'), galvoY = $('galvoY');
         const galvoXVal = $('galvoXVal'), galvoYVal = $('galvoYVal');
         const galvoUpdateBtn = $('galvoUpdateBtn'), galvoReadout = $('galvoReadout');
         const galvoSection = document.querySelector('.galvo-section'), galvoStatusEl = $('galvoStatus');
         let galvoConnected = false;
+        // A staged, unsent value: polling must not overwrite it.
+        let galvoStaged = false;
 
         const clampGalvo = v => { v = parseFloat(v); return isFinite(v) ? Math.max(-5, Math.min(5, v)) : 0; };
         function stageGalvo(slider, box, v) { v = clampGalvo(v); slider.value = v; box.value = v.toFixed(2); }
 
         // Slider drag -> update the paired number box only (no network traffic).
-        galvoX.addEventListener('input', () => { galvoXVal.value = clampGalvo(galvoX.value).toFixed(2); });
-        galvoY.addEventListener('input', () => { galvoYVal.value = clampGalvo(galvoY.value).toFixed(2); });
-        galvoXVal.addEventListener('change', () => stageGalvo(galvoX, galvoXVal, galvoXVal.value));
-        galvoYVal.addEventListener('change', () => stageGalvo(galvoY, galvoYVal, galvoYVal.value));
+        galvoX.addEventListener('input', () => { galvoXVal.value = clampGalvo(galvoX.value).toFixed(2); galvoStaged = true; });
+        galvoY.addEventListener('input', () => { galvoYVal.value = clampGalvo(galvoY.value).toFixed(2); galvoStaged = true; });
+        galvoXVal.addEventListener('change', () => { stageGalvo(galvoX, galvoXVal, galvoXVal.value); galvoStaged = true; });
+        galvoYVal.addEventListener('change', () => { stageGalvo(galvoY, galvoYVal, galvoYVal.value); galvoStaged = true; });
 
         function setGalvoStatus(connected) {
             galvoConnected = !!connected;
@@ -475,15 +584,30 @@
                 const d = await (await postJSON('/galvo/update', { x, y })).json();
                 if (d.error) throw new Error(d.error);
                 setGalvoStatus(d.connected);
-                galvoReadout.textContent = `CH1 ${x.toFixed(2)} V · CH2 ${y.toFixed(2)} V`;
-                msg('Galvo updated.');
+                galvoStaged = false;          // sent: polling owns the controls again
+                paintGalvoPosition(d.x, d.y);
+                // One axis at a time, only what changed (see /galvo/update).
+                const moved = (d.moved || []).map(a => a.toUpperCase()).join(' then ');
+                const relay = (d.range_switched || []).length
+                    ? ' — crossed ±2 V (relay switch) on ' + d.range_switched.join(', ').toUpperCase() : '';
+                msg(moved ? `Galvo moved ${moved}${relay}.` : 'Galvo already there.');
             } catch (e) { msg('Galvo update failed: ' + e.message); }
             finally { galvoUpdateBtn.disabled = !galvoConnected; }
         });
 
+        function paintGalvoPosition(x, y) {
+            stageGalvo(galvoX, galvoXVal, x);
+            stageGalvo(galvoY, galvoYVal, y);
+            galvoReadout.textContent = `CH1 ${clampGalvo(x).toFixed(2)} V · CH2 ${clampGalvo(y).toFixed(2)} V`;
+        }
+
         async function pollGalvo() {
-            try { setGalvoStatus((await (await request('/galvo/status')).json()).connected); }
-            catch (e) { setGalvoStatus(false); }
+            try {
+                const d = await (await request('/galvo/status')).json();
+                setGalvoStatus(d.connected);
+                // Show where the mirrors really are, including other clients' moves.
+                if (!galvoStaged && d.x != null) paintGalvoPosition(d.x, d.y);
+            } catch (e) { setGalvoStatus(false); }
         }
         setInterval(pollGalvo, 3000); pollGalvo();
 
@@ -508,9 +632,7 @@
             laserNote.classList.toggle('armed', laserOn);
         }
 
-        // Never polls over a toggle in flight: it reads a cache the POST has not
-        // written yet, and its await can land AFTER the click handler repaints,
-        // putting the pre-toggle state back under a laser that just changed.
+        // Never poll over a toggle in flight: it could repaint the pre-toggle state.
         async function pollLaser() {
             if (laserBusy) return;
             try {
@@ -530,8 +652,7 @@
                 laserAvailable = !!d.available; laserOn = !!d.on;
                 msg(laserOn ? 'Laser switched ON.' : 'Laser switched OFF.');
             }
-            // No re-read here: the state is now unknown, the poll below resyncs
-            // within 2 s, and the button keeps showing the last state we know of.
+            // No re-read: the 2 s poll resyncs; until then the last known state shows.
             catch (e) { msg('Laser control failed: ' + e.message); }
             finally { laserBusy = false; paintLaser(); }
         });
@@ -541,13 +662,10 @@
         // ============================================================
         //  Sample temperature  (Wavelength TC10 LAB)
         // ============================================================
-        // Two separate commands, mirroring the instrument: writing a number sets
-        // the SETPOINT, and the TEC only drives once "Enable" is on. Reading and
-        // setpoint come from cached telemetry, so polling costs the instrument
-        // nothing.
+        // Setpoint and Enable are separate commands, like the instrument; readings are cached telemetry.
         const tempRead = $('tempRead'), tempSet = $('tempSet'), tempEnableBtn = $('tempEnableBtn');
         const tempSection = document.querySelector('.temp-section');
-        let tempConnected = false, tempOn = false, tempEditing = false;
+        let tempConnected = false, tempOn = false, tempEditing = false, tempUnit = 'C';
 
         // Don't fight the operator: while the box has focus, polling leaves it alone.
         tempSet.addEventListener('focus', () => { tempEditing = true; });
@@ -557,8 +675,11 @@
             tempConnected = !!d.connected;
             tempOn = !!d.output;
             const t = d.temperature, unit = d.units || 'C';
-            tempRead.innerHTML = (t === null || t === undefined ? '—' : t.toFixed(2)) +
-                                 '<i>°' + unit + '</i>';
+            // Built from nodes, not innerHTML: `units` is instrument data.
+            const unitEl = document.createElement('i');
+            unitEl.textContent = '°' + unit;
+            tempRead.replaceChildren(t === null || t === undefined ? '—' : t.toFixed(2), unitEl);
+            tempUnit = unit;
             // grey = idle, amber = driving, green = in tolerance, red = offline/fault
             const faults = d.faults || [];
             let cls = 'fault';
@@ -583,7 +704,7 @@
                 const d = await (await postJSON('/temperature/set', { setpoint: v })).json();
                 if (d.error) throw new Error(d.error);
                 paintTemp(d);
-                msg(`Setpoint ${v.toFixed(1)} °C.` + (tempOn ? '' : ' Press Enable to drive it.'));
+                msg(`Setpoint ${v.toFixed(1)} °${tempUnit}.` + (tempOn ? '' : ' Press Enable to drive it.'));
             } catch (e) { msg('Setpoint failed: ' + e.message); }
         });
 

@@ -1,0 +1,12 @@
+# API keys and the microscope's address -- per machine, NEVER in git.
+.env
+
+# Clips, frames and screenshots the apps record.
+recordings/
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.venv/

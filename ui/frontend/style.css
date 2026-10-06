@@ -72,9 +72,7 @@ main {
     background: var(--panel);
 }
 
-/* The laser interlock. The ONLY amber thing on the page, and deliberately not
-   green: green everywhere else means "good", and for a laser the state that
-   needs your attention is ON. */
+/* The laser: the only amber control; never green, because ON is the state that needs attention. */
 .laser-section {
     display: flex; flex-direction: column; gap: 8px;
     padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line);
@@ -108,8 +106,7 @@ main {
 .laser-note { color: var(--muted); font-family: var(--mono); font-size: 11px; min-height: 14px; }
 .laser-note.armed { color: var(--laser-bright); }
 
-/* Galvo — X = CH1, Y = CH2. Sliders only stage a value; nothing is sent to the
-   wavegen until "Update Galvo" is pressed (its buffer is small). */
+/* Galvo — X = CH1, Y = CH2. Sliders only stage a value until "Update Galvo". */
 .galvo-section {
     display: flex; flex-direction: column; gap: 10px;
     padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line);
@@ -132,10 +129,7 @@ main {
 .galvo-update { min-height: 46px; }
 .galvo-section.disabled input[type=range], .galvo-section.disabled .galvo-val { opacity: .5; }
 
-/* Sample temperature (TC10 LAB) — deliberately one row. Colour is the status
-   display, so no extra line is spent on it:
-     grey  = connected, TEC output off      amber = driving towards setpoint
-     green = at setpoint (in tolerance)     red   = offline or faulted        */
+/* Sample temperature — one row; colour is the status: grey off, amber driving, green in tolerance, red offline/fault. */
 .temp-section {
     display: flex; flex-direction: column; gap: 8px;
     padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line);
@@ -167,8 +161,7 @@ main {
 .temp-enable:disabled { opacity: .5; cursor: not-allowed; }
 .temp-section.disabled .temp-set { opacity: .5; }
 
-/* Save destination — last in the stack because it is set once and then
-   forgotten, unlike everything above it. */
+/* Save destination — last, because it is set once and forgotten. */
 .dest-section { display: flex; flex-direction: column; gap: 8px; }
 .dest-path {
     width: 100%; min-height: 34px; padding: 0 9px;
@@ -214,6 +207,12 @@ main {
     background: var(--bg); border-radius: 10px; overflow: hidden;
 }
 .video-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* The held still, laid exactly over the live <img>, so the stream underneath keeps running. */
+.held {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: contain; display: none; pointer-events: none;
+}
+.held.show { display: block; }
 .overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .overlay.active { pointer-events: auto; cursor: crosshair; }
 
@@ -228,8 +227,6 @@ main {
 .hud-item { display: flex; justify-content: space-between; gap: 14px; }
 .hud-item span { color: var(--muted); }
 .hud-item b { color: var(--text); font-weight: 700; }
-.hud-item.fps { margin-top: 3px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,.08); }
-.hud-item.fps b { color: var(--accent-bright); }
 
 .tool-banner {
     position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
@@ -311,10 +308,29 @@ button:active, button.active { background: var(--accent-bright); border-color: v
 
 .ctrl-unit { color: var(--muted); font-size: 11px; }
 
+/* Sensor mode — a segmented pair: one choice, two states, never both. */
+.mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+.mode-btn {
+    min-height: 34px; font-size: 12.5px; font-weight: 700; color: var(--muted);
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 0;
+}
+.mode-btn:first-child { border-radius: 9px 0 0 9px; }
+.mode-btn:last-child { border-radius: 0 9px 9px 0; border-left: none; }
+.mode-btn.active {
+    background: var(--panel); border-color: var(--accent-deep); color: var(--accent-bright);
+    box-shadow: inset 0 0 0 1px var(--accent-deep);
+}
+.mode-btn:disabled { opacity: .4; cursor: not-allowed; }
+.mode-readout {
+    color: var(--muted); font-family: var(--mono); font-size: 11px;
+    text-align: center; margin-top: -2px;
+}
+
 /* Measurements */
 .measure-section { display: flex; flex-direction: column; gap: 8px; }
 .measure-btn { min-height: 44px; font-size: 14px; font-weight: 700; }
 .measure-btn.armed { background: var(--accent); border-color: var(--accent); color: #06140e; }
+.measure-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .measure-readout { color: var(--muted); font-family: var(--mono); font-size: 12px; padding: 2px 2px; }
 .measure-readout.result { color: var(--accent-bright); min-height: 16px; }
 
@@ -341,8 +357,7 @@ button:active, button.active { background: var(--accent-bright); border-color: v
 .modal-actions .ghost-btn, .modal-actions .action-btn { min-height: 42px; padding: 0 18px; flex: 0 0 auto; }
 
 /* ===== Responsive ===== */
-/* Narrow: the instrument column becomes an instrument RAIL under the video.
-   Each section keeps its own box; the vertical dividers between them go. */
+/* Narrow: the instrument column becomes a rail under the video. */
 @media (max-width: 1080px) {
     main { grid-template-columns: 1fr 340px; grid-template-rows: 1fr auto; }
     .library { grid-column: 1 / -1; grid-row: 2; flex-direction: row; gap: 14px; overflow-x: auto; }

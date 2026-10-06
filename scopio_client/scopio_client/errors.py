@@ -1,6 +1,5 @@
 class ScopioError(Exception):
-    """Any failure talking to the SCOPIO gateway (HTTP error, timeout,
-    rejected WebSocket op, action failure)."""
+    """Any failure talking to the SCOPIO gateway."""
 
     def __init__(self, message, status=None, payload=None):
         super().__init__(message)

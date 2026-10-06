@@ -1,7 +1,4 @@
-"""MJPEG ingestion: turn GET /api/v1/stream.mjpg into a generator of JPEG
-bytes. Frames are found by scanning for the JPEG SOI/EOI markers -- the same
-proven approach the old UI used -- so we never depend on multipart framing
-details."""
+"""MJPEG stream -> JPEG frames, split on the JPEG markers, not the multipart framing."""
 
 import requests
 
@@ -12,16 +9,9 @@ EOI = b"\xff\xd9"   # end of image
 
 
 def iter_jpegs(response, chunk_size=16384, max_buffer=8 * 1024 * 1024):
-    """Yield complete JPEG frames from a `requests` streamed response.
+    """Yield JPEG frames from a streamed response; closes it when iteration stops.
 
-    Closes the response when you stop iterating (break, .close(), or GC), so a
-    caller that only wants one frame does not leave the Pi holding an open
-    MJPEG connection.
-
-    A stream that dies mid-flight raises ScopioError like every other failure in
-    this SDK. It must NOT surface as a raw requests exception: callers catch
-    ScopioError to reconnect, so anything else kills the ingest thread outright
-    and the video freezes for good instead of recovering.
+    A dying stream raises ScopioError, never a raw requests error: callers reconnect on ScopioError.
     """
     buf = b""
     try:

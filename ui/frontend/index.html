@@ -22,9 +22,7 @@ __STYLE__
     <main>
         <!-- ===== LEFT: instruments ===== -->
         <aside class="library">
-            <!-- The laser interlock. Deliberately the first thing in the column
-                 and the only control on the page that goes amber: it is the one
-                 switch here that can hurt someone. -->
+            <!-- The laser: first in the column and the only amber control, as the one switch that can hurt someone. -->
             <section class="laser-section">
                 <p class="section-title">Laser</p>
                 <button id="laserToggleBtn" class="laser-switch" type="button"
@@ -59,8 +57,7 @@ __STYLE__
                 <div class="measure-readout" id="galvoReadout">—</div>
             </section>
 
-            <!-- Sample temperature: Wavelength TC10 LAB. One row on purpose --
-                 the reading's colour carries the state, so it needs no labels. -->
+            <!-- Sample temperature (TC10 LAB): one row; the reading's colour is the state. -->
             <section class="temp-section">
                 <p class="section-title">Temperature</p>
                 <div class="temp-row">
@@ -72,9 +69,7 @@ __STYLE__
                 </div>
             </section>
 
-            <!-- Where clips land. This program ingests the frames, so its own
-                 disk is the only one they can reach -- name the machine, since
-                 the browser showing this may be somewhere else entirely. -->
+            <!-- Where clips land: the UI server's disk, so the panel names that machine. -->
             <section class="dest-section">
                 <p class="section-title">Save Clips To</p>
                 <input type="text" class="dest-path" id="destPath" spellcheck="false"
@@ -104,12 +99,12 @@ __STYLE__
 
             <div class="video-frame" id="videoFrame">
                 <img src="/video_feed" alt="Microscope camera stream" id="stream">
+                <canvas class="held" id="heldFrame"></canvas>
                 <canvas class="overlay" id="overlay"></canvas>
                 <div class="hud" id="hud">
                     <div class="hud-item"><span>X</span><b id="posX">—</b></div>
                     <div class="hud-item"><span>Y</span><b id="posY">—</b></div>
                     <div class="hud-item"><span>Z</span><b id="posZ">—</b></div>
-                    <div class="hud-item fps"><span>FPS</span><b id="fpsVal">—</b></div>
                 </div>
                 <div class="tool-banner" id="toolBanner"></div>
             </div>
@@ -127,6 +122,13 @@ __STYLE__
                     <button id="whiteBalanceBtn" class="action-btn">White&nbsp;Balance</button>
                     <button id="autofocusBtn" class="action-btn">Autofocus</button>
                 </div>
+                <div class="mode-switch" role="group" aria-label="Sensor mode">
+                    <button class="mode-btn" id="modeDetail" data-mode="detail"
+                            title="Most pixels, full field of view">Detail</button>
+                    <button class="mode-btn" id="modeFast" data-mode="fast"
+                            title="Highest frame rate, cropped field of view">Fast</button>
+                </div>
+                <div class="mode-readout" id="modeReadout">—</div>
             </div>
 
             <section class="move-section">
@@ -180,6 +182,10 @@ __STYLE__
             <!-- Measurements -->
             <section class="measure-section">
                 <p class="section-title">Measurements</p>
+                <div class="measure-row">
+                    <button id="freezeBtn" class="measure-btn">Freeze</button>
+                    <button id="shotBtn" class="measure-btn">Screenshot</button>
+                </div>
                 <button id="calibrateBtn" class="measure-btn">Set Scale</button>
                 <button id="measureBtn" class="measure-btn">Measure</button>
                 <div class="measure-readout" id="scaleReadout">Not calibrated</div>

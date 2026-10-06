@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
-"""Offline check of the UI's client-side recorder. No microscope, no gateway.
-
-    python ui/test_run_ui.py        (or: pytest)
-
-It covers the two things about recording that are silently wrong rather than
-loudly broken: a clip whose frame count does not match the footage, and a second
-recording started while the first is still closing.
-"""
+"""Offline tests of the UI: recorder, routes, auth and page assembly; no microscope needed."""
 
 import os
 import sys
 import tempfile
 import threading
 import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,12 +15,10 @@ import run_ui  # noqa: E402
 
 
 def _feed(frames, gap=0.01):
-    """Push `frames` distinct JPEGs into the shared state, like the ingest loop."""
+    """Push `frames` distinct JPEGs through the same path the ingest loop uses."""
     jpeg = _jpeg()
     for _ in range(frames):
-        with run_ui.state.lock:
-            run_ui.state.jpeg = jpeg
-            run_ui.state.jpeg_seq += 1
+        run_ui._ingest(jpeg)
         time.sleep(gap)
 
 
@@ -39,9 +31,7 @@ def _jpeg():
 
 
 def test_one_written_frame_per_ingested_frame():
-    """The clip's frame count IS its timebase. Sampling state.jpeg on a timer
-    instead wrote the same frame twice whenever the camera ran slower than the
-    declared fps, which reads downstream as beads that stopped moving."""
+    """The clip's frame count is its timebase: one written frame per ingested frame."""
     import cv2
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -49,8 +39,7 @@ def test_one_written_frame_per_ingested_frame():
         run_ui._rec["stop"].clear()
         with run_ui.state.lock:
             run_ui.state.jpeg = None        # start from an empty stream
-        # Declared 10 fps, frames arriving at 50: a timer-driven writer would
-        # write ~10 of the 12 and a stalled one would write the same frame twice.
+        # Declared 10 fps, frames arriving at 50: all 12 must be written, once each.
         writer = threading.Thread(target=run_ui._record_loop, args=(path, 10, 5.0))
         writer.start()
         time.sleep(0.15)                    # let the writer reach its poll loop
@@ -69,10 +58,30 @@ def test_one_written_frame_per_ingested_frame():
         assert saved[0] != "recording_1_10fps_5s.mp4", saved[0]
 
 
+def test_a_burst_faster_than_the_writer_loses_nothing():
+    """A burst faster than decode+encode, even while the writer opens, loses no frame."""
+    import cv2
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "recording_1_30fps_5s.mp4")
+        run_ui._rec["stop"].clear()
+        writer = threading.Thread(target=run_ui._record_loop, args=(path, 30, 5.0))
+        writer.start()
+        time.sleep(0.1)
+        _feed(60, gap=0)                    # one burst, no pacing at all
+        run_ui._rec["stop"].set()
+        writer.join(timeout=10)
+
+        saved = [f for f in os.listdir(tmp) if f.endswith(".mp4")]
+        cap = cv2.VideoCapture(os.path.join(tmp, saved[0]))
+        written = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        cap.release()
+        assert written == 60, f"60 frames in, {written} frames out"
+        assert run_ui.state.rec_queue is None, "queue must be released"
+
+
 def test_a_second_recording_cannot_start_over_the_first():
-    """`active` goes False before the writer has closed the file, so a quick
-    stop-then-start ran two writers -- and the older one, finishing later,
-    cleared `active` under the newer recording."""
+    """A quick stop-then-start must not run two writers over one recording."""
     app = run_ui.app.test_client()
     with app.session_transaction() as s:
         s["authed"] = True
@@ -86,14 +95,33 @@ def test_a_second_recording_cannot_start_over_the_first():
 
         assert app.post("/start_recording").status_code == 200
         assert app.post("/start_recording").status_code == 409, "flag interlock"
+        time.sleep(0.1)          # writer installs its queue
+        _feed(3)
         app.post("/stop_recording")
         # Immediately, before the writer thread has necessarily finished.
         assert app.post("/start_recording").status_code == 200
         assert run_ui._rec["thread"].is_alive()
+        time.sleep(0.1)
+        _feed(3)
         app.post("/stop_recording")
         run_ui._rec["thread"].join(timeout=10)
         assert run_ui._rec["active"] is False
         assert len([f for f in os.listdir(tmp) if f.endswith(".mp4")]) == 2
+
+
+def test_each_jog_button_pans_the_way_it_is_labelled():
+    """Each jog button pans the way it is labelled (on this rig +x pans the picture left, +y up)."""
+    picture = {(1, 0): "left", (-1, 0): "right", (0, 1): "up", (0, -1): "down"}
+    steps = {"x": 40, "y": 40, "z": 40}
+    for button in ("up", "down", "left", "right"):
+        dx, dy, dz = run_ui.dir_delta(button, steps)
+        assert dz == 0, f"{button} must not touch focus"
+        moved = picture[(0 if not dx else dx // abs(dx), 0 if not dy else dy // abs(dy))]
+        assert moved == button, f"pressing {button} pans {moved}"
+    # Focus is the other axis entirely, and is not part of the rotation.
+    assert run_ui.dir_delta("page_up", steps) == (0, 0, 40)
+    assert run_ui.dir_delta("page_down", steps) == (0, 0, -40)
+    assert run_ui.dir_delta("sideways", steps) is None
 
 
 def test_the_recording_folder_is_validated():
@@ -112,6 +140,142 @@ def test_the_recording_folder_is_validated():
         open(bad, "w").close()
         assert app.post("/recordings/dir", json={"path": bad}).status_code == 400
         assert run_ui.recordings_dir == target
+
+
+def test_a_screenshot_lands_in_the_clip_folder():
+    """The browser's JPEG lands in the clip folder, never overwriting, and non-JPEGs are refused."""
+    app = run_ui.app.test_client()
+    with app.session_transaction() as s:
+        s["authed"] = True
+
+    with tempfile.TemporaryDirectory() as tmp:
+        run_ui.recordings_dir = tmp
+        shot = app.post("/screenshot", data=_jpeg(), content_type="image/jpeg")
+        assert shot.status_code == 200
+        name = shot.get_json()["filename"]
+        assert name.endswith(".jpg") and os.path.exists(os.path.join(tmp, name))
+        # Two in the same second must not overwrite each other.
+        second = app.post("/screenshot", data=_jpeg(), content_type="image/jpeg")
+        assert second.get_json()["filename"] != name
+        assert len(os.listdir(tmp)) == 2
+        # Anything that is not a JPEG is refused rather than written.
+        assert app.post("/screenshot", data=b"<html>",
+                        content_type="image/jpeg").status_code == 400
+
+
+def test_a_scale_is_refused_without_the_geometry_it_was_measured_in():
+    """A scale without both the frame width and the sensor window is refused."""
+    app = run_ui.app.test_client()
+    with app.session_transaction() as s:
+        s["authed"] = True
+    body = {"pixels": 320, "micrometres": 100}
+    for missing in [body,
+                    {**body, "width": 1640},                  # no window
+                    {**body, "window": 3280},                 # no width
+                    {**body, "width": 0, "window": 3280},
+                    {**body, "width": 1640, "window": 0},
+                    {"width": 1640, "window": 3280}]:         # no measurement
+        assert app.post("/set_calibration", json=missing).status_code == 400, missing
+
+
+def _authed_client():
+    app = run_ui.app.test_client()
+    with app.session_transaction() as s:
+        s["authed"] = True
+    return app
+
+
+def test_an_expired_session_is_a_401_the_page_can_act_on():
+    """Without a session the page redirects, but every fetched route answers 401."""
+    app = run_ui.app.test_client()                    # not logged in
+    assert app.get("/").status_code == 302, "the page itself still redirects"
+    for path in ("/status", "/telemetry", "/galvo/status", "/video_feed"):
+        r = app.get(path)
+        assert r.status_code == 401, (path, r.status_code)
+        assert "expired" in r.get_json()["error"]
+
+
+def test_the_page_ships_the_script_byte_for_byte():
+    """The assets are inlined after Jinja renders, so they reach the page byte for byte."""
+    page = _authed_client().get("/").get_data(as_text=True)
+    assert run_ui._read("app.js") in page
+    assert run_ui._read("style.css") in page
+    assert 'value="40"' in page, "the template variables still render"
+
+
+def test_a_zero_length_recording_is_not_an_endless_one():
+    app = _authed_client()
+    try:
+        assert app.post("/set_recording_setting",
+                        json={"setting": "duration", "value": 0}).get_json() == {"duration": 1}
+        assert app.post("/set_recording_setting",
+                        json={"setting": "duration", "value": None}).get_json() == {"duration": None}
+        assert app.post("/set_recording_setting",
+                        json={"setting": "duration", "value": "x"}).status_code == 400
+    finally:
+        run_ui.record_duration = 600
+
+
+class _FakeScope:
+    """Just what the galvo and camera-job routes touch."""
+
+    def __init__(self):
+        self.moves, self.release = [], threading.Event()
+        self.galvo = types.SimpleNamespace(move_xy=self._move_xy)
+        self.camera = types.SimpleNamespace(white_balance=self._wb,
+                                            autofocus=self._af)
+
+    def _move_xy(self, x=None, y=None):
+        self.moves.append((x, y))
+        return {"x": x, "y": y, "moved": ["x", "y"], "range_switched": ["y"]}
+
+    def _wb(self):
+        self.release.wait(5)
+        return {"red_gain": 1.5, "blue_gain": 2.0}
+
+    def _af(self, **kw):
+        return {"status": "aborted", "result": {"success": False,
+                                                 "message": "stage/jog unavailable"}}
+
+
+def test_the_galvo_panel_moves_through_the_sequenced_move():
+    """The galvo panel goes through the sequenced move_xy, clamped to +/-5 V."""
+    fake, real = _FakeScope(), run_ui.scope
+    run_ui.scope = fake
+    try:
+        d = _authed_client().post("/galvo/update", json={"x": 1.0, "y": 9.0}).get_json()
+        assert fake.moves == [(1.0, 5.0)], "clamped to the panel's +/-5 V, sent once"
+        assert d["range_switched"] == ["y"]
+    finally:
+        run_ui.scope = real
+
+
+def test_camera_jobs_run_one_at_a_time_and_report_how_they_ended():
+    fake, real = _FakeScope(), run_ui.scope
+    run_ui.scope = fake
+    app = _authed_client()
+    try:
+        assert app.post("/white_balance").status_code == 200
+        assert app.post("/autofocus").status_code == 409, "second job must wait"
+        fake.release.set()
+        for _ in range(100):
+            last = app.get("/calibration_status").get_json()
+            if not last["running"]:
+                break
+            time.sleep(0.02)
+        assert last["last"] == {"label": "White balance", "ok": True,
+                                "message": "red 1.50, blue 2.00"}
+        # A sweep that FAILED is reported as failed -- it used to say "complete".
+        assert app.post("/autofocus").status_code == 200
+        for _ in range(100):
+            last = app.get("/calibration_status").get_json()
+            if not last["running"]:
+                break
+            time.sleep(0.02)
+        assert last["last"]["ok"] is False
+        assert "stage/jog unavailable" in last["last"]["message"]
+    finally:
+        run_ui.scope = real
 
 
 def main():
