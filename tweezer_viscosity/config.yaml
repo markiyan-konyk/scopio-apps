@@ -1,0 +1,77 @@
+# Optical tweezer viscometer settings. Anything left out falls back to the
+# defaults in tweezer/config.py. `null` = auto where a comment says so.
+
+camera:
+  um_per_px: 0.5           # objective + sensor calibration
+  fps: 30                  # the sim renders at this; set it to the real camera's rate
+  exposure_s: 0.01         # frame shows the bead mid-exposure; the analysis shifts by half
+  frame_latency_s: 0.0     # REAL feed: capture -> arrival delay to subtract (measure it!)
+
+bead:
+  radius_um: 0.5           # 1 um silica
+
+fluid:
+  temperature_K: 298.15
+  wall_height_um: 0.0      # bead centre above the coverslip -> Faxen drag correction; 0 = off
+
+# --- THE GAUSSIAN. Placeholders until calibrated on the rig. ------------------
+# Intensity I ~ exp(-2x^2/wx^2 - 2y^2/wy^2); the trap potential has the same
+# shape. stiffness is the BARE centre curvature 4*U0/wx^2. An equipartition or
+# power-spectrum calibration reports a softer number (the panel shows the
+# conversion as "equipartition k"); pick the bare k that reproduces yours.
+trap:
+  stiffness_pN_per_um: 0.5
+  waist_x_um: 1.0
+  waist_y_um: 1.0
+
+galvo:
+  px_per_volt_x: 160.0     # image px per volt of CH1; negative if the axis is flipped
+  px_per_volt_y: 160.0
+  center_px: [320, 240]    # where 0 V deflection lands in the image
+  range_v: 2.0             # +/- at the connector (offset included); never crossed
+  switch_delay_s: 0.2      # wait before a command to the OTHER channel
+  min_interval_s: 0.02     # between any two AWG commands
+  relay_delay_s: 0.15      # laser relay settle
+  usb_offsets_v: [0.0, 0.0]
+  usb_resource: ""
+
+measure:
+  axis: x
+  freq_hz: null            # null = auto: min(trap corner frequency, fps / min_frames_per_cycle)
+  amplitude_um: null       # null = auto: peak lag at `safety` of the escape force for eta_max
+  cycles: 40
+  hold_s: 3.0
+  capture_s: 0.8
+  settle_s: 0.5
+  rampdown_steps: 4
+  rampdown_s: 0.6
+  skip_cycles: 1
+  safety: 0.5
+  min_frames_per_cycle: 6
+  eta_guess_Pa_s: 8.9e-4
+  eta_max_Pa_s: 2.0e-3
+  max_beads: 10
+
+select:
+  min_separation_px: 40    # nothing else this close -> the trap holds one bead only
+  edge_margin_px: 24
+  mass_tolerance: 0.6
+  size_tolerance: 0.35
+  max_ecc: 0.35
+
+tracking:
+  diameter: 11
+  minmass: 800
+  channel: 1               # BGR: green has the contrast
+  search_range: 6
+  memory: 3
+  roi_px: 48
+
+sim:
+  n_beads: 24
+  clump_fraction: 0.15
+  stuck_fraction: 0.05
+  viscosity_Pa_s: 8.9e-4   # the truth the analysis must recover
+  awg_latency_s: 0.0       # pretend the AWG reacts late -> see what it does to the phase
+  drift_um_s: [0.0, 0.0]
+  seed: null

@@ -1,0 +1,10 @@
+numpy
+scipy
+pandas
+opencv-python
+trackpy
+pygame
+pyyaml
+pytest
+# gateway feed/galvo/laser: pip install -e ../scopio_client
+# usb galvo: pyvisa pyvisa-py pyusb
