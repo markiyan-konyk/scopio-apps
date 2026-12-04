@@ -437,6 +437,16 @@ def _start_camera_job(label, work):
     return jsonify({"message": f"{label} started"})
 
 
+@app.route("/camera/calibrate", methods=["POST"])
+@login_required
+def calibrate_camera():
+    def work():
+        result = scope.camera.calibrate()
+        return f"red {result['red_gain']:.2f}, blue {result['blue_gain']:.2f}"
+
+    return _start_camera_job("Camera calibration", work)
+
+
 @app.route("/white_balance", methods=["POST"])
 @login_required
 def white_balance():

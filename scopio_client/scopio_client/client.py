@@ -227,6 +227,10 @@ class _Camera:
         return self._s._request("POST", "/api/v1/camera/white_balance",
                                 timeout=self._s.timeout + 10.0)
 
+    def calibrate(self):
+        """Capture a blank field and apply lens shading and white balance."""
+        return self._s._request("POST", "/api/v1/camera/calibrate", timeout=35.0)
+
     def focus_metric(self):
         return self._s._request("GET", "/api/v1/camera/focus")
 

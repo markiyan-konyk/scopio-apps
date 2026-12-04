@@ -189,6 +189,8 @@
         //  Calibration (autofocus / white balance)
         // ============================================================
         const autofocusBtn = $('autofocusBtn'), whiteBalanceBtn = $('whiteBalanceBtn');
+        const calibrateCameraBtn = $('calibrateCameraBtn');
+        const calibrationButtons = [autofocusBtn, whiteBalanceBtn, calibrateCameraBtn];
         // Resolves with how the job ended ({label, ok, message}), or null on timeout.
         async function waitForCalibration(timeoutSec = 120) {
             for (let i = 0; i < timeoutSec; i++) {
@@ -201,7 +203,8 @@
             return null;
         }
         async function runCalibration(endpoint, button, label) {
-            autofocusBtn.disabled = true; whiteBalanceBtn.disabled = true; button.classList.add('busy');
+            calibrationButtons.forEach(control => { control.disabled = true; });
+            button.classList.add('busy');
             msg(label + ' started…');
             try {
                 await request(endpoint, { method: 'POST' });
@@ -209,10 +212,18 @@
                 if (!last) msg(label + ' is taking unusually long — check the server log.');
                 else msg(last.ok ? `${label} complete: ${last.message}.` : `${label} failed: ${last.message}`);
             } catch (e) { msg(label + ' failed: ' + e.message); }
-            finally { autofocusBtn.disabled = false; whiteBalanceBtn.disabled = false; button.classList.remove('busy'); }
+            finally {
+                calibrationButtons.forEach(control => { control.disabled = false; });
+                button.classList.remove('busy');
+            }
         }
         autofocusBtn.addEventListener('click', () => runCalibration('/autofocus', autofocusBtn, 'Autofocus'));
         whiteBalanceBtn.addEventListener('click', () => runCalibration('/white_balance', whiteBalanceBtn, 'White balance'));
+        calibrateCameraBtn.addEventListener('click', () => {
+            if (window.confirm('Prepare a uniformly illuminated blank field, then start camera calibration.')) {
+                runCalibration('/camera/calibrate', calibrateCameraBtn, 'Camera calibration');
+            }
+        });
 
         // ============================================================
         //  Telemetry HUD (position + real fps)
