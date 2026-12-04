@@ -428,6 +428,12 @@ def _start_camera_job(label, work):
             outcome = {"label": label, "ok": True, "message": work() or "done"}
         except ScopioError as e:
             outcome = {"label": label, "ok": False, "message": str(e)}
+        except Exception:
+            log.exception("%s failed unexpectedly", label)
+            outcome = {
+                "label": label, "ok": False,
+                "message": "Unexpected error. See the SCOPIO UI terminal for details.",
+            }
         log.log(logging.INFO if outcome["ok"] else logging.WARNING,
                 f"{label}: {outcome['message']}")
         with _camera_job["lock"]:
