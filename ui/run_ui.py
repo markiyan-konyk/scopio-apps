@@ -367,6 +367,43 @@ def set_step(axis, value):
     return str(steps[axis]), 200
 
 
+# ---- polarizer ----
+@app.route("/polarizer/control", methods=["GET", "POST"])
+@login_required
+def polarizer_control():
+    if request.method == "GET":
+        command = {"operation": "read"}
+    else:
+        body = request.get_json(silent=True)
+        operation = body.get("operation") if isinstance(body, dict) else None
+        if operation not in ("jog", "move", "zero"):
+            return jsonify({"error": "Choose jog, move, or zero"}), 400
+
+        command = {"operation": operation}
+        if operation == "zero":
+            start, end = body.get("start_deg"), body.get("end_deg")
+            if (type(start) not in (int, float) or type(end) not in (int, float)
+                    or not 0 <= start < end <= 300 or not 20 <= end - start <= 180):
+                return jsonify({"error": "Enter an increasing scan interval spanning 20 to 180 degrees"}), 400
+            command.update(start_deg=start, end_deg=end)
+        else:
+            angle = body.get("angle_deg")
+            if type(angle) not in (int, float) or not -300 <= angle <= 300:
+                return jsonify({"error": "Enter an angle between -300 and 300 degrees"}), 400
+            command["angle_deg"] = angle
+
+    try:
+        timeout = None if request.method == "GET" else 120
+        result = scope.call_service("polarizer/control", command, timeout=timeout)
+    except ScopioError as exc:
+        if exc.status == 404:
+            return jsonify({"error": "Polarizer control is unavailable on this microscope"}), 404
+        return jsonify({"error": str(exc)}), 504 if exc.status == 504 else 503
+    if not result.get("success"):
+        return jsonify({"error": result.get("message") or "Polarizer command failed"}), 422
+    return jsonify(result)
+
+
 # ---- sensor mode: resolution vs frame rate ----
 @app.route("/camera/mode", methods=["GET", "POST"])
 @login_required

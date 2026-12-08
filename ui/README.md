@@ -72,6 +72,7 @@ A real environment variable wins over the file.
 - **Jog.** Arrow buttons pan, **Focus + / −** move Z. Keyboard: arrow keys pan, Page Up / Page Down focus. Holding repeats every 110 ms, one request at a time. Every held direction is released when the window loses focus or the tab is hidden.
   Which delta each button sends is a camera-mounting calibration (`dir_delta` in `run_ui.py`): on this rig +x moves the picture left and +y moves it up. After remounting the camera, jog one axis at a time, note which way the picture goes, and update the table.
 - **Step Size.** Steps per jog for X, Y and Z (default 40). `‹` / `›` change it by 5, or type a value (at least 1).
+- **Polarizer.** Read the current position and raw PHS21 ADC counts. Set a jog step and press **Jog −** or **Jog +** for one movement. Open **Optical zero**, enter the calibrated scan bounds, and select **Find optical zero** before using **Go to angle**. The controller's two-point calibration and ADC must be configured on the Pi. Use a clear field with fixed camera exposure and gain during the scan. Keep this page open until the scan finishes. After a failed command, select **Read angle** to reacquire the position.
 - **Recording Length.** Hours, minutes, seconds (default 10 min), or **∞** for "until stopped". A finite length is at least 1 s.
 - **Freeze / Screenshot.** Freeze holds the picture while the stream and any recording carry on. Screenshot saves the frame on screen (held or live) as `shot_<date>_<time>.jpg` in the clip folder, with the scale bar and any measurement burned in at 1:1 frame pixels.
 - **Set Scale / Measure.** Set Scale: click two points a known distance apart, then type the distance in µm. The scale is stored on the Pi with the frame width and sensor window it was measured on. Measure: click two points to get the distance in pixels and µm. The µm per pixel is converted for whichever sensor mode is running. Esc cancels.
@@ -106,6 +107,7 @@ Everything except `/login`, `/logout` and `/health` needs a login. Without one, 
 | `/move/<direction>` | GET, POST | one jog: `up`, `down`, `left`, `right`, `page_up`, `page_down` |
 | `/adjust/<axis>/<inc\|dec>` | GET, POST | step size ± 5 |
 | `/set_step/<axis>/<value>` | GET, POST | step size = value |
+| `/polarizer/control` | GET, POST | GET reads the angle. POST sends a jog, absolute optical angle, or optical zero scan to the Pi. |
 | `/camera/mode` | GET, POST | read or switch the sensor mode `{mode}` |
 | `/white_balance` | POST | start a white balance (409 if a job is running) |
 | `/autofocus` | POST | start an autofocus (409 if a job is running) |

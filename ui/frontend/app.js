@@ -106,6 +106,71 @@
         });
 
         // ============================================================
+        //  Polarizer
+        // ============================================================
+        const polarizerRefresh = $('polarizerRefresh');
+        const polarizerControls = $('polarizerControls');
+        const polarizerStatus = $('polarizerStatus');
+        const polarizerReadout = $('polarizerReadout');
+        const polarizerTarget = $('polarizerTarget');
+        let polarizerBusy = false;
+
+        async function runPolarizer(command, pending, complete) {
+            if (polarizerBusy) return;
+            polarizerBusy = true;
+            polarizerRefresh.disabled = true;
+            polarizerControls.disabled = true;
+            polarizerStatus.textContent = pending;
+            try {
+                const response = command
+                    ? await postJSON('/polarizer/control', command)
+                    : await request('/polarizer/control');
+                const data = await response.json();
+                const measured = `${data.calibrated_deg.toFixed(2)}° calibrated · ADC ${data.adc_counts}`;
+                const optical = data.zeroed ? `${data.angle_deg.toFixed(2)}° from optical zero` : 'Optical zero not set';
+                polarizerReadout.textContent = `${optical} | ${measured}`;
+                polarizerTarget.disabled = !data.zeroed;
+                $('polarizerMove').disabled = !data.zeroed;
+                polarizerControls.disabled = false;
+                polarizerStatus.textContent = complete;
+            } catch (error) {
+                polarizerReadout.textContent = '';
+                polarizerStatus.textContent = error.message;
+            } finally {
+                polarizerBusy = false;
+                polarizerRefresh.disabled = false;
+            }
+        }
+
+        const readPolarizer = () => runPolarizer(null, 'Reading polarizer…', '');
+        polarizerRefresh.addEventListener('click', readPolarizer);
+        document.querySelectorAll('[data-polarizer-jog]').forEach(button => {
+            button.addEventListener('click', () => {
+                const step = $('polarizerJogStep');
+                if (!step.reportValidity()) return;
+                runPolarizer({operation: 'jog', angle_deg: Number(button.dataset.polarizerJog) * step.valueAsNumber},
+                             'Jogging polarizer…', 'Jog complete.');
+            });
+        });
+        $('polarizerMoveForm').addEventListener('submit', event => {
+            event.preventDefault();
+            runPolarizer({operation: 'move', angle_deg: polarizerTarget.valueAsNumber},
+                         'Moving polarizer…', 'Angle reached.');
+        });
+        $('polarizerZeroForm').addEventListener('submit', event => {
+            event.preventDefault();
+            const start = $('polarizerScanStart').valueAsNumber;
+            const end = $('polarizerScanEnd').valueAsNumber;
+            if (end - start < 20 || end - start > 180) {
+                polarizerStatus.textContent = 'Enter an increasing scan interval spanning 20° to 180°.';
+                return;
+            }
+            runPolarizer({operation: 'zero', start_deg: start, end_deg: end},
+                         'Scanning for optical zero…', 'Optical zero set.');
+        });
+        readPolarizer();
+
+        // ============================================================
         //  Recording length (h / m / s + infinite)
         // ============================================================
         const durH = $('durH'), durM = $('durM'), durS = $('durS'), infiniteBtn = $('infiniteBtn');
@@ -203,15 +268,16 @@
             return null;
         }
         async function runCalibration(endpoint, button, label) {
+            const showStatus = text => { $('cameraJobStatus').textContent = text; };
             calibrationButtons.forEach(control => { control.disabled = true; });
             button.classList.add('busy');
-            msg(label + ' started…');
+            showStatus(label + ' started…');
             try {
                 await request(endpoint, { method: 'POST' });
                 const last = await waitForCalibration();
-                if (!last) msg(label + ' is taking unusually long — check the server log.');
-                else msg(last.ok ? `${label} complete: ${last.message}.` : `${label} failed: ${last.message}`);
-            } catch (e) { msg(label + ' failed: ' + e.message); }
+                if (!last) showStatus(label + ' is taking unusually long — check the server log.');
+                else showStatus(last.ok ? `${label} complete: ${last.message}.` : `${label} failed: ${last.message}`);
+            } catch (e) { showStatus(label + ' failed: ' + e.message); }
             finally {
                 calibrationButtons.forEach(control => { control.disabled = false; });
                 button.classList.remove('busy');

@@ -195,6 +195,75 @@ def test_an_expired_session_is_a_401_the_page_can_act_on():
         assert "expired" in r.get_json()["error"]
 
 
+def test_polarizer_commands_use_the_gateway_and_return_measured_position(monkeypatch):
+    commands = []
+    position = {"success": True, "adc_counts": 4200, "calibrated_deg": 55.2,
+                "zeroed": True, "angle_deg": -2.4}
+
+    def call_service(path, body, timeout):
+        commands.append((path, body, timeout))
+        return position
+
+    monkeypatch.setattr(run_ui, "scope", types.SimpleNamespace(call_service=call_service))
+    app = _authed_client()
+    url = "/polarizer/control"
+    assert app.get(url).get_json() == position
+    for command in (
+        {"operation": "jog", "angle_deg": -2},
+        {"operation": "move", "angle_deg": 45},
+        {"operation": "zero", "start_deg": 30, "end_deg": 100},
+    ):
+        assert app.post(url, json=command).get_json() == position
+        assert commands[-1] == ("polarizer/control", command, 120)
+    assert commands[0] == ("polarizer/control", {"operation": "read"}, None)
+    assert len(commands) == 4
+
+
+def test_polarizer_rejects_invalid_and_unauthenticated_commands(monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Invalid command reached the gateway")
+
+    monkeypatch.setattr(run_ui, "scope", types.SimpleNamespace(call_service=unexpected))
+    url = "/polarizer/control"
+    command = {"operation": "jog", "angle_deg": 2}
+    guest = run_ui.app.test_client()
+    assert guest.get(url).status_code == 401
+    assert guest.post(url, json=command).status_code == 401
+    app = _authed_client()
+    for body in (
+        [],
+        {"operation": "read"},
+        {"operation": "move"},
+        {"operation": "jog", "angle_deg": True},
+        {"operation": "jog", "angle_deg": float("nan")},
+        {"operation": "zero", "start_deg": 100, "end_deg": 30},
+        {"operation": "zero", "start_deg": 0, "end_deg": 181},
+        {"operation": "zero", "start_deg": 0, "end_deg": 19},
+    ):
+        assert app.post(url, json=body).status_code == 400
+
+
+def test_polarizer_reports_device_refusal_and_missing_service(monkeypatch):
+    app = _authed_client()
+    url = "/polarizer/control"
+
+    def refuse(*args, **kwargs):
+        return {"success": False, "message": "Stage or polarizer is busy"}
+
+    monkeypatch.setattr(run_ui, "scope", types.SimpleNamespace(call_service=refuse))
+    response = app.post(url, json={"operation": "jog", "angle_deg": 2})
+    assert response.status_code == 422
+    assert response.get_json()["error"] == "Stage or polarizer is busy"
+
+    def missing(*args, **kwargs):
+        raise run_ui.ScopioError("Service not found", status=404)
+
+    monkeypatch.setattr(run_ui, "scope", types.SimpleNamespace(call_service=missing))
+    response = app.get(url)
+    assert response.status_code == 404
+    assert "unavailable" in response.get_json()["error"]
+
+
 def test_the_page_ships_the_script_byte_for_byte():
     """The assets are inlined after Jinja renders, so they reach the page byte for byte."""
     page = _authed_client().get("/").get_data(as_text=True)

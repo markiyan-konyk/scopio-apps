@@ -123,6 +123,7 @@ __STYLE__
                     <button id="autofocusBtn" class="action-btn">Autofocus</button>
                     <button id="calibrateCameraBtn" class="action-btn">Calibrate Camera</button>
                 </div>
+                <div class="message" id="cameraJobStatus" role="status"></div>
                 <div class="mode-switch" role="group" aria-label="Sensor mode">
                     <button class="mode-btn" id="modeDetail" data-mode="detail"
                             title="Most pixels, full field of view">Detail</button>
@@ -165,6 +166,52 @@ __STYLE__
                     <input type="number" class="step-box" id="z_value" data-axis="z" min="1" step="5" value="{{ steps.z }}">
                     <button class="step-arrow" data-step="z" data-dir="inc">›</button>
                 </div>
+            </section>
+
+            <section class="polarizer-section" aria-labelledby="polarizerTitle">
+                <div class="polarizer-header">
+                    <h2 class="section-title" id="polarizerTitle">Polarizer</h2>
+                    <button type="button" class="action-btn" id="polarizerRefresh">Read angle</button>
+                </div>
+                <div class="measure-readout" id="polarizerReadout" aria-live="polite"></div>
+                <fieldset id="polarizerControls" aria-labelledby="polarizerTitle" disabled>
+                    <div class="polarizer-row">
+                        <button type="button" class="action-btn" data-polarizer-jog="-1"
+                                aria-label="Jog polarizer toward lower angles">Jog −</button>
+                        <label class="dur-field"><span>Jog step (°)</span>
+                            <input type="number" id="polarizerJogStep" min="0.1" max="300" step="any"
+                                   value="2" required>
+                        </label>
+                        <button type="button" class="action-btn" data-polarizer-jog="1"
+                                aria-label="Jog polarizer toward higher angles">Jog +</button>
+                    </div>
+                    <form class="polarizer-row" id="polarizerMoveForm">
+                        <label class="dur-field"><span>Target from optical zero (°)</span>
+                            <input type="number" id="polarizerTarget" min="-300" max="300" step="any"
+                                   required disabled>
+                        </label>
+                        <button type="submit" class="action-btn" id="polarizerMove" disabled>Go to angle</button>
+                    </form>
+                    <details>
+                        <summary>Optical zero</summary>
+                        <p class="measure-readout">Use a clear field, steady illumination, and fixed exposure and gain.
+                            Enter a scan interval 20° to 180° wide in calibrated degrees.</p>
+                        <form id="polarizerZeroForm">
+                            <div class="polarizer-row">
+                                <label class="dur-field"><span>Start (°)</span>
+                                    <input type="number" id="polarizerScanStart" min="0" max="300" step="any"
+                                           required>
+                                </label>
+                                <label class="dur-field"><span>End (°)</span>
+                                    <input type="number" id="polarizerScanEnd" min="0" max="300" step="any"
+                                           required>
+                                </label>
+                            </div>
+                            <button type="submit" class="action-btn">Find optical zero</button>
+                        </form>
+                    </details>
+                </fieldset>
+                <div class="message" id="polarizerStatus" role="status"></div>
             </section>
 
             <section class="rec-section">

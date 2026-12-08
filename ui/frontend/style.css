@@ -295,6 +295,20 @@ button:active, button.active { background: var(--accent-bright); border-color: v
     background: var(--bg); color: var(--text); font: inherit; font-size: 15px; text-align: center; outline: none; }
 .step-box:focus { border-color: var(--accent); }
 
+/* Polarizer */
+.polarizer-section, .polarizer-section fieldset, #polarizerZeroForm {
+    display: flex; flex-direction: column; gap: 8px;
+}
+.polarizer-section fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.polarizer-header, .polarizer-row { display: flex; align-items: flex-end; gap: 8px; }
+.polarizer-header { justify-content: space-between; align-items: center; }
+.polarizer-header .section-title { margin: 0; }
+.polarizer-section .action-btn { flex: 0 0 auto; min-height: 40px; padding: 0 10px; }
+.polarizer-section .dur-field { min-width: 0; }
+.polarizer-section summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.polarizer-section details p { margin: 6px 0; }
+#polarizerZeroForm > button { align-self: flex-start; }
+
 /* Recording duration */
 .duration-row { display: flex; align-items: flex-end; gap: 8px; }
 .dur-field { flex: 1; display: flex; flex-direction: column; gap: 4px; }
