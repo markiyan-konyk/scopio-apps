@@ -113,19 +113,37 @@
         const polarizerStatus = $('polarizerStatus');
         const polarizerReadout = $('polarizerReadout');
         const polarizerTarget = $('polarizerTarget');
+        const polarizerAuto = $('polarizerAuto');
+        const polarizerStop = $('polarizerStop');
         let polarizerBusy = false;
+
+        async function followPolarizerSweep(data) {
+            polarizerStop.hidden = false;
+            while (data.calibrating) {
+                polarizerStatus.textContent = data.message;
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                data = await (await postJSON('/polarizer/control', {operation: 'calibration_status'})).json();
+            }
+            return data.message;
+        }
 
         async function runPolarizer(command, pending, complete) {
             if (polarizerBusy) return;
             polarizerBusy = true;
             polarizerRefresh.disabled = true;
+            polarizerAuto.disabled = true;
             polarizerControls.disabled = true;
             polarizerStatus.textContent = pending;
             try {
                 const response = command
                     ? await postJSON('/polarizer/control', command)
                     : await request('/polarizer/control');
-                const data = await response.json();
+                let data = await response.json();
+                if (data.calibrating) {
+                    complete = await followPolarizerSweep(data);
+                    data = await (await request('/polarizer/control')).json();
+                }
+                polarizerAuto.disabled = false;
                 if (!Number.isFinite(data.calibrated_deg)) {
                     polarizerReadout.textContent = `ADC ${data.adc_counts}`;
                     polarizerStatus.textContent = data.message || 'Set the measured polarizer calibration to enable motion.';
@@ -143,10 +161,25 @@
                 polarizerStatus.textContent = error.message;
             } finally {
                 polarizerBusy = false;
+                polarizerStop.hidden = true;
                 polarizerRefresh.disabled = false;
             }
         }
 
+        polarizerAuto.addEventListener('click', () => {
+            runPolarizer({operation: 'calibrate'}, 'Starting optical calibration…', '');
+        });
+        polarizerStop.addEventListener('click', async () => {
+            polarizerStop.disabled = true;
+            try {
+                const response = await postJSON('/polarizer/control', {operation: 'cancel_calibration'});
+                polarizerStatus.textContent = (await response.json()).message;
+            } catch (error) {
+                polarizerStatus.textContent = error.message;
+            } finally {
+                polarizerStop.disabled = false;
+            }
+        });
         const readPolarizer = () => runPolarizer(null, 'Reading polarizer…', '');
         polarizerRefresh.addEventListener('click', readPolarizer);
         document.querySelectorAll('[data-polarizer-jog]').forEach(button => {

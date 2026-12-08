@@ -219,6 +219,20 @@ def test_polarizer_commands_use_the_gateway_and_return_measured_position(monkeyp
     assert len(commands) == 4
 
 
+def test_polarizer_can_start_monitor_and_stop_automatic_calibration(monkeypatch):
+    calls = []
+
+    def call_service(path, body, timeout):
+        calls.append((path, body, timeout))
+        return {"success": True, "calibrating": True, "message": "Sweeping"}
+
+    monkeypatch.setattr(run_ui, "scope", types.SimpleNamespace(call_service=call_service))
+    app = _authed_client()
+    for operation in ("calibrate", "calibration_status", "cancel_calibration"):
+        assert app.post("/polarizer/control", json={"operation": operation}).get_json()["calibrating"]
+        assert calls[-1] == ("polarizer/control", {"operation": operation}, None)
+
+
 def test_polarizer_read_preserves_raw_counts_before_calibration(monkeypatch):
     result = {"success": True, "adc_counts": 4200, "calibrated_deg": None,
               "zeroed": False, "message": "Set the measured polarizer calibration to enable motion"}
