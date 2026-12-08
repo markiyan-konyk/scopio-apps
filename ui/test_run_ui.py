@@ -219,6 +219,14 @@ def test_polarizer_commands_use_the_gateway_and_return_measured_position(monkeyp
     assert len(commands) == 4
 
 
+def test_polarizer_read_preserves_raw_counts_before_calibration(monkeypatch):
+    result = {"success": True, "adc_counts": 4200, "calibrated_deg": None,
+              "zeroed": False, "message": "Set the measured polarizer calibration to enable motion"}
+    scope = types.SimpleNamespace(call_service=lambda *args, **kwargs: result)
+    monkeypatch.setattr(run_ui, "scope", scope)
+    assert _authed_client().get("/polarizer/control").get_json() == result
+
+
 def test_polarizer_rejects_invalid_and_unauthenticated_commands(monkeypatch):
     def unexpected(*args, **kwargs):
         raise AssertionError("Invalid command reached the gateway")

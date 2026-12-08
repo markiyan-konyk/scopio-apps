@@ -126,6 +126,11 @@
                     ? await postJSON('/polarizer/control', command)
                     : await request('/polarizer/control');
                 const data = await response.json();
+                if (!Number.isFinite(data.calibrated_deg)) {
+                    polarizerReadout.textContent = `ADC ${data.adc_counts}`;
+                    polarizerStatus.textContent = data.message || 'Set the measured polarizer calibration to enable motion.';
+                    return;
+                }
                 const measured = `${data.calibrated_deg.toFixed(2)}° calibrated · ADC ${data.adc_counts}`;
                 const optical = data.zeroed ? `${data.angle_deg.toFixed(2)}° from optical zero` : 'Optical zero not set';
                 polarizerReadout.textContent = `${optical} | ${measured}`;
