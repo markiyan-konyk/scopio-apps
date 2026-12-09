@@ -351,6 +351,12 @@ button:active, button.active { background: var(--accent-bright); border-color: v
 .polarizer-section .dur-field { min-width: 0; }
 .polarizer-section summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .polarizer-section details p { margin: 6px 0; }
+.polarizer-references {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+    margin-bottom: 8px;
+}
+.polarizer-references > div { display: grid; gap: 4px; text-align: center; }
+.polarizer-references .action-btn { padding: 0 4px; }
 #polarizerZeroForm > button { align-self: flex-start; }
 
 /* Recording duration */

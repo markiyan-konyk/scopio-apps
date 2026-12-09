@@ -115,7 +115,19 @@
         const polarizerTarget = $('polarizerTarget');
         const polarizerAuto = $('polarizerAuto');
         const polarizerStop = $('polarizerStop');
-        let polarizerBusy = false;
+        const polarizerManual = $('polarizerManual');
+        const polarizerClearReferences = $('polarizerClearReferences');
+        let polarizerBusy = false, polarizerManualAvailable = false;
+
+        function paintPolarizerReferences(data) {
+            polarizerManualAvailable = Array.isArray(data.reference_angles_deg);
+            const captures = new Map((data.reference_angles_deg || []).map(
+                (angle, index) => [angle, data.reference_adc_counts[index]]));
+            [0, 90, 180].forEach(angle => {
+                $('polarizerAdc' + angle).textContent = `ADC ${captures.get(angle) ?? '—'}`;
+            });
+            polarizerClearReferences.disabled = captures.size === 0;
+        }
 
         async function followPolarizerSweep(data) {
             polarizerStop.hidden = false;
@@ -133,6 +145,7 @@
             polarizerRefresh.disabled = true;
             polarizerAuto.disabled = true;
             polarizerControls.disabled = true;
+            polarizerManual.disabled = true;
             polarizerStatus.textContent = pending;
             try {
                 const response = command
@@ -144,9 +157,10 @@
                     data = await (await request('/polarizer/control')).json();
                 }
                 polarizerAuto.disabled = false;
+                paintPolarizerReferences(data);
                 if (!Number.isFinite(data.calibrated_deg)) {
                     polarizerReadout.textContent = `ADC ${data.adc_counts}`;
-                    polarizerStatus.textContent = data.message || 'Set the measured polarizer calibration to enable motion.';
+                    polarizerStatus.textContent = data.message || 'Capture the three angles or run Auto-calibrate.';
                     return;
                 }
                 const measured = `${data.calibrated_deg.toFixed(2)}° calibrated · ADC ${data.adc_counts}`;
@@ -155,13 +169,14 @@
                 polarizerTarget.disabled = !data.zeroed;
                 $('polarizerMove').disabled = !data.zeroed;
                 polarizerControls.disabled = false;
-                polarizerStatus.textContent = complete;
+                polarizerStatus.textContent = complete || (data.message === 'ok' ? '' : data.message);
             } catch (error) {
                 polarizerReadout.textContent = '';
                 polarizerStatus.textContent = error.message;
             } finally {
                 polarizerBusy = false;
                 polarizerStop.hidden = true;
+                polarizerManual.disabled = !polarizerManualAvailable;
                 polarizerRefresh.disabled = false;
             }
         }
@@ -182,6 +197,23 @@
         });
         const readPolarizer = () => runPolarizer(null, 'Reading polarizer…', '');
         polarizerRefresh.addEventListener('click', readPolarizer);
+        document.querySelectorAll('[data-polarizer-step]').forEach(button => {
+            button.addEventListener('click', () => {
+                const step = $('polarizerMotorStep');
+                if (!step.reportValidity()) return;
+                runPolarizer({operation: 'jog_steps', motor_steps: Number(button.dataset.polarizerStep) * step.valueAsNumber},
+                             'Jogging motor…', 'Motor jog complete.');
+            });
+        });
+        document.querySelectorAll('[data-polarizer-reference]').forEach(button => {
+            button.addEventListener('click', () => {
+                const angle = Number(button.dataset.polarizerReference);
+                runPolarizer({operation: 'set_reference', angle_deg: angle}, `Capturing ${angle}°…`, '');
+            });
+        });
+        polarizerClearReferences.addEventListener('click', () => {
+            runPolarizer({operation: 'clear_references'}, 'Clearing captures…', '');
+        });
         document.querySelectorAll('[data-polarizer-jog]').forEach(button => {
             button.addEventListener('click', () => {
                 const step = $('polarizerJogStep');

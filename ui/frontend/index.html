@@ -200,7 +200,39 @@ __STYLE__
                     <button type="button" class="action-btn" id="polarizerStop" hidden>Stop calibration</button>
                 </div>
                 <p class="measure-readout">Use a fixed analyzer, a clear field, and fixed camera exposure and gain.</p>
-                <fieldset id="polarizerControls" aria-labelledby="polarizerTitle" disabled>
+                <fieldset id="polarizerManual" aria-label="Manual polarizer controls" disabled>
+                    <div class="polarizer-row">
+                        <button type="button" class="action-btn" data-polarizer-step="-1"
+                                aria-label="Jog the polarizer motor in reverse">Step −</button>
+                        <label class="dur-field"><span>Motor steps</span>
+                            <input type="number" id="polarizerMotorStep" min="1" max="4096" step="1"
+                                   value="40" required>
+                        </label>
+                        <button type="button" class="action-btn" data-polarizer-step="1"
+                                aria-label="Jog the polarizer motor forward">Step +</button>
+                    </div>
+                    <details>
+                        <summary>Manual calibration</summary>
+                        <p class="measure-readout">Use the motor steps to align each reference in the same direction.
+                            Capture all three within one continuous ADC range.</p>
+                        <div class="polarizer-references">
+                            <div>
+                                <button type="button" class="action-btn" data-polarizer-reference="0">Set 0°</button>
+                                <output class="measure-readout" id="polarizerAdc0" aria-label="0 degree reference ADC">ADC —</output>
+                            </div>
+                            <div>
+                                <button type="button" class="action-btn" data-polarizer-reference="90">Set 90°</button>
+                                <output class="measure-readout" id="polarizerAdc90" aria-label="90 degree reference ADC">ADC —</output>
+                            </div>
+                            <div>
+                                <button type="button" class="action-btn" data-polarizer-reference="180">Set 180°</button>
+                                <output class="measure-readout" id="polarizerAdc180" aria-label="180 degree reference ADC">ADC —</output>
+                            </div>
+                        </div>
+                        <button type="button" class="action-btn" id="polarizerClearReferences" disabled>Clear captures</button>
+                    </details>
+                </fieldset>
+                <fieldset id="polarizerControls" aria-label="Calibrated polarizer controls" disabled>
                     <div class="polarizer-row">
                         <button type="button" class="action-btn" data-polarizer-jog="-1"
                                 aria-label="Jog polarizer toward lower angles">Jog −</button>

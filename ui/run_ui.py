@@ -386,7 +386,10 @@ def polarizer_control():
     else:
         body = request.get_json(silent=True)
         operation = body.get("operation") if isinstance(body, dict) else None
-        if operation not in ("jog", "move", "zero", "calibrate", "calibration_status", "cancel_calibration"):
+        if operation not in (
+            "jog", "move", "zero", "calibrate", "calibration_status", "cancel_calibration",
+            "jog_steps", "set_reference", "clear_references",
+        ):
             return jsonify({"error": "Choose a valid polarizer operation"}), 400
 
         command = {"operation": operation}
@@ -401,9 +404,19 @@ def polarizer_control():
             if type(angle) not in (int, float) or not -300 <= angle <= 300:
                 return jsonify({"error": "Enter an angle between -300 and 300 degrees"}), 400
             command["angle_deg"] = angle
+        elif operation == "jog_steps":
+            motor_steps = body.get("motor_steps")
+            if type(motor_steps) is not int or not 1 <= abs(motor_steps) <= 4096:
+                return jsonify({"error": "Enter a signed jog between 1 and 4096 motor steps"}), 400
+            command["motor_steps"] = motor_steps
+        elif operation == "set_reference":
+            angle = body.get("angle_deg")
+            if type(angle) not in (int, float) or angle not in (0, 90, 180):
+                return jsonify({"error": "Set a reference at 0, 90, or 180 degrees"}), 400
+            command["angle_deg"] = angle
 
     try:
-        timeout = 120 if command["operation"] in ("jog", "move", "zero") else None
+        timeout = 120 if command["operation"] in ("jog", "move", "zero", "jog_steps") else None
         result = scope.call_service("polarizer/control", command, timeout=timeout)
     except ScopioError as exc:
         if exc.status == 404:

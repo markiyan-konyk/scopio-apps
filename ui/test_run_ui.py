@@ -212,11 +212,18 @@ def test_polarizer_commands_use_the_gateway_and_return_measured_position(monkeyp
         {"operation": "jog", "angle_deg": -2},
         {"operation": "move", "angle_deg": 45},
         {"operation": "zero", "start_deg": 30, "end_deg": 100},
+        {"operation": "jog_steps", "motor_steps": -120},
     ):
         assert app.post(url, json=command).get_json() == position
         assert commands[-1] == ("polarizer/control", command, 120)
+    for command in (
+        {"operation": "set_reference", "angle_deg": 90},
+        {"operation": "clear_references"},
+    ):
+        assert app.post(url, json=command).get_json() == position
+        assert commands[-1] == ("polarizer/control", command, None)
     assert commands[0] == ("polarizer/control", {"operation": "read"}, None)
-    assert len(commands) == 4
+    assert len(commands) == 7
 
 
 def test_polarizer_can_start_monitor_and_stop_automatic_calibration(monkeypatch):
@@ -258,6 +265,11 @@ def test_polarizer_rejects_invalid_and_unauthenticated_commands(monkeypatch):
         {"operation": "move"},
         {"operation": "jog", "angle_deg": True},
         {"operation": "jog", "angle_deg": float("nan")},
+        {"operation": "jog_steps", "motor_steps": 0},
+        {"operation": "jog_steps", "motor_steps": 4097},
+        {"operation": "jog_steps", "motor_steps": 1.5},
+        {"operation": "set_reference", "angle_deg": True},
+        {"operation": "set_reference", "angle_deg": 45},
         {"operation": "zero", "start_deg": 100, "end_deg": 30},
         {"operation": "zero", "start_deg": 0, "end_deg": 181},
         {"operation": "zero", "start_deg": 0, "end_deg": 19},
