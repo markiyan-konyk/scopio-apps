@@ -199,7 +199,8 @@ __STYLE__
                     <button type="button" class="action-btn" id="polarizerAuto" disabled>Auto-calibrate</button>
                     <button type="button" class="action-btn" id="polarizerStop" hidden>Stop calibration</button>
                 </div>
-                <p class="measure-readout">Use a fixed analyzer, a clear field, and fixed camera exposure and gain.</p>
+                <p class="measure-readout">Auto-calibrate uses the first dark position as 90° and the next as 180°.
+                    Use a fixed analyzer, a clear field, and fixed exposure and gain.</p>
                 <fieldset id="polarizerManual" aria-label="Manual polarizer controls" disabled>
                     <div class="polarizer-row">
                         <button type="button" class="action-btn" data-polarizer-step="-1"
@@ -244,7 +245,7 @@ __STYLE__
                                 aria-label="Jog polarizer toward higher angles">Jog +</button>
                     </div>
                     <form class="polarizer-row" id="polarizerMoveForm">
-                        <label class="dur-field"><span>Target from optical zero (°)</span>
+                        <label class="dur-field"><span>Target angle (°)</span>
                             <input type="number" id="polarizerTarget" min="-300" max="300" step="any"
                                    required disabled>
                         </label>

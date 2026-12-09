@@ -163,9 +163,9 @@
                     polarizerStatus.textContent = data.message || 'Capture the three angles or run Auto-calibrate.';
                     return;
                 }
-                const measured = `${data.calibrated_deg.toFixed(2)}° calibrated · ADC ${data.adc_counts}`;
-                const optical = data.zeroed ? `${data.angle_deg.toFixed(2)}° from optical zero` : 'Optical zero not set';
-                polarizerReadout.textContent = `${optical} | ${measured}`;
+                const position = data.zeroed ? `${data.angle_deg.toFixed(2)}°` :
+                    `${data.calibrated_deg.toFixed(2)}° along calibrated arc (reference unset)`;
+                polarizerReadout.textContent = `${position} | ADC ${data.adc_counts}`;
                 polarizerTarget.disabled = !data.zeroed;
                 $('polarizerMove').disabled = !data.zeroed;
                 polarizerControls.disabled = false;
