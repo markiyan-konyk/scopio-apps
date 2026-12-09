@@ -413,6 +413,24 @@ def test_camera_calibration_forwards_auto_and_manual_settings():
         }
 
 
+def test_auto_calibration_reports_an_outdated_camera_or_gateway():
+    from unittest.mock import Mock, patch
+
+    camera = Mock()
+    camera.calibrate.return_value = {"red_gain": 1.2, "blue_gain": 1.5}
+    app = _authed_client()
+    with patch.object(run_ui, "scope", types.SimpleNamespace(camera=camera)):
+        assert app.post("/camera/calibrate", json={"auto_expose": True}).status_code == 200
+        for _ in range(100):
+            status = app.get("/calibration_status").get_json()
+            if not status["running"]:
+                break
+            time.sleep(0.01)
+        assert not status["running"]
+        assert status["last"]["ok"] is False
+        assert "Update and rebuild both the camera and gateway" in status["last"]["message"]
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

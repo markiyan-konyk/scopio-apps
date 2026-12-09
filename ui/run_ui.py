@@ -3,6 +3,7 @@
 
 import os
 import re
+import sys
 import time
 import queue
 import socket
@@ -16,10 +17,15 @@ from flask import (
     redirect, url_for,
 )
 
-from scopio_client import Scopio, ScopioError
+HERE = os.path.dirname(os.path.abspath(__file__))
+SDK_DIR = os.path.abspath(os.path.join(HERE, "..", "scopio_client"))
+# Use the matching SDK when launched from a Scopio Apps checkout.
+if os.path.isfile(os.path.join(SDK_DIR, "scopio_client", "__init__.py")):
+    sys.path.insert(0, SDK_DIR)
+
+from scopio_client import Scopio, ScopioError  # noqa: E402
 
 # ========== Config ==========
-HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _load_dotenv(path):
@@ -525,6 +531,11 @@ def calibrate_camera():
         result = scope.camera.calibrate(auto_expose=auto_expose, **manual)
         gains = f"red {result['red_gain']:.2f}, blue {result['blue_gain']:.2f}"
         if auto_expose:
+            if result.get("exposure") is None or result.get("analogue_gain") is None:
+                raise ScopioError(
+                    "The Pi returned a flat-field result without automatic exposure settings. "
+                    "Update and rebuild both the camera and gateway services."
+                )
             return f"{result['exposure']} µs, analogue gain {result['analogue_gain']:.2f}, {gains}"
         return gains
 
