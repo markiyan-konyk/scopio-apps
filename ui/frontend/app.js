@@ -703,40 +703,54 @@
         // ============================================================
         //  Sensor mode (resolution vs frame rate)
         // ============================================================
-        const modeReadout = $('modeReadout');
-        const modeBtns = [...document.querySelectorAll('.mode-btn')];
-        let lastMode = null;        // the last reply, to repaint after a switch
+        const modeReadout = $('modeReadout'), modeSelect = $('sensorMode');
+        let lastMode = null;
+
+        function modeLabel(name, spec) {
+            const label = { detail: 'Detail', fast: 'Fast' }[name];
+            const size = spec.size?.join('\u00d7');
+            const resolution = label && size ? ' (' + size + ')' : '';
+            const fps = spec.fps ? ' \u00b7 ' + spec.fps + ' fps' : '';
+            const field = spec.full_fov === false ? ' \u00b7 cropped'
+                : spec.full_fov === true ? ' \u00b7 full field' : '';
+            return (label || size || name) + resolution + fps + field;
+        }
 
         function paintMode(d) {
             lastMode = d;
-            const spec = (d.modes || {})[d.mode] || {};
-            modeBtns.forEach(b => {
-                b.classList.toggle('active', b.dataset.mode === d.mode);
-                b.disabled = !(d.modes || {})[b.dataset.mode];
-            });
+            const modes = Object.entries(d.modes || {});
+            modeSelect.replaceChildren(...modes.map(([name, spec]) =>
+                new Option(modeLabel(name, spec), name)));
+            if (!modes.length) modeSelect.add(new Option('No sensor modes available', ''));
+            if (modes.some(([name]) => name === d.mode)) modeSelect.value = d.mode;
+            else if (modes.length) modeSelect.selectedIndex = -1;
+            modeSelect.disabled = !modes.length;
             if (d.width) {
-                // Overlay and scale are in these pixels: update both before the next draw.
+                // Keep annotations and the scale aligned with the new stream geometry.
                 NATIVE_W = d.width; NATIVE_H = d.height;
                 NATIVE_WINDOW = d.window || 0;
                 resizeOverlay(); updateScaleReadout();
             }
             modeReadout.textContent = d.width
-                ? `${d.width}×${d.height} · ${spec.fps || '?'} fps`
-                  + (spec.full_fov === false ? ' · cropped' : '')
-                : '—';
+                ? d.width + '\u00d7' + d.height + (d.framerate ? ' \u00b7 ' + d.framerate + ' fps' : '')
+                : '\u2014';
         }
-        modeBtns.forEach(btn => btn.addEventListener('click', async () => {
-            if (btn.classList.contains('active')) return;
-            modeBtns.forEach(b => b.disabled = true);
-            msg('Switching sensor mode…');
+
+        modeSelect.addEventListener('change', async () => {
+            const mode = modeSelect.value;
+            modeSelect.disabled = true;
+            msg('Switching sensor mode...');
             try {
-                paintMode(await (await postJSON('/camera/mode', { mode: btn.dataset.mode })).json());
-                msg('Sensor mode: ' + btn.dataset.mode);
-            } catch (e) { msg('Mode switch failed: ' + e.message); }
-            // Repaint rather than enable all: a mode this camera lacks stays disabled.
-            finally { if (lastMode) paintMode(lastMode); else modeBtns.forEach(b => b.disabled = false); }
-        }));
-        request('/camera/mode').then(r => r.json()).then(paintMode).catch(() => {});
+                paintMode(await (await postJSON('/camera/mode', { mode })).json());
+                msg('Sensor mode: ' + modeSelect.selectedOptions[0]?.textContent);
+            } catch (e) {
+                paintMode(lastMode);
+                msg('Mode switch failed: ' + e.message);
+            }
+        });
+        request('/camera/mode').then(r => r.json()).then(paintMode).catch(() => {
+            modeSelect.options[0].textContent = 'Sensor modes unavailable';
+        });
 
         // ============================================================
         //  Galvo laser  (X = CH1, Y = CH2)

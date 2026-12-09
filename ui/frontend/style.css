@@ -366,19 +366,13 @@ button:active, button.active { background: var(--accent-bright); border-color: v
 
 .ctrl-unit { color: var(--muted); font-size: 11px; }
 
-/* Sensor mode — a segmented pair: one choice, two states, never both. */
-.mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
-.mode-btn {
-    min-height: 34px; font-size: 12.5px; font-weight: 700; color: var(--muted);
-    background: var(--panel-2); border: 1px solid var(--line); border-radius: 0;
+.mode-switch { display: grid; gap: 5px; font-size: 12.5px; color: var(--muted); }
+.mode-switch select {
+    width: 100%; min-width: 0; min-height: 34px; padding: 0 8px;
+    color: var(--accent-bright); background: var(--panel-2);
+    border: 1px solid var(--line); border-radius: 9px;
 }
-.mode-btn:first-child { border-radius: 9px 0 0 9px; }
-.mode-btn:last-child { border-radius: 0 9px 9px 0; border-left: none; }
-.mode-btn.active {
-    background: var(--panel); border-color: var(--accent-deep); color: var(--accent-bright);
-    box-shadow: inset 0 0 0 1px var(--accent-deep);
-}
-.mode-btn:disabled { opacity: .4; cursor: not-allowed; }
+.mode-switch select:disabled { opacity: .4; }
 .mode-readout {
     color: var(--muted); font-family: var(--mono); font-size: 11px;
     text-align: center; margin-top: -2px;

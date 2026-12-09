@@ -69,7 +69,7 @@ A real environment variable wins over the file.
 
 - **Record.** Starts and stops an MP4 recording, written on the UI's computer. Its fps is the **measured** ingest rate, and every ingested frame is written once, so the frame count matches real time. The file is named `recording_<n>_<fps>fps_<length>.mp4` and renamed to the length it really ran.
 - **Camera calibration / White Balance / Autofocus.** The camera panel shows measured settings or the reason a job failed. One job runs at a time. Autofocus sweeps ±2000 steps in 15 samples.
-- **Detail / Fast.** The sensor mode: full field of view, or the highest frame rate at a cropped field. The readout shows size, fps and "cropped". A mode this camera does not offer stays disabled.
+- **Sensor mode.** Choose Detail, Fast, or another resolution advertised by the attached camera. The picker shows the resolution, maximum frame rate, and whether the mode uses the full field or a crop. The readout shows the active stream size and frame rate.
 - **Jog.** Arrow buttons pan, **Focus + / −** move Z. Keyboard: arrow keys pan, Page Up / Page Down focus. Holding repeats every 110 ms, one request at a time. Every held direction is released when the window loses focus or the tab is hidden.
   Which delta each button sends is a camera-mounting calibration (`dir_delta` in `run_ui.py`): on this rig +x moves the picture left and +y moves it up. After remounting the camera, jog one axis at a time, note which way the picture goes, and update the table.
 - **Step Size.** Steps per jog for X, Y and Z (default 40). `‹` / `›` change it by 5, or type a value (at least 1).

@@ -146,12 +146,11 @@ __STYLE__
                     </form>
                 </details>
                 <div class="message" id="cameraJobStatus" role="status"></div>
-                <div class="mode-switch" role="group" aria-label="Sensor mode">
-                    <button class="mode-btn" id="modeDetail" data-mode="detail"
-                            title="Most pixels, full field of view">Detail</button>
-                    <button class="mode-btn" id="modeFast" data-mode="fast"
-                            title="Highest frame rate, cropped field of view">Fast</button>
-                </div>
+                <label class="mode-switch" for="sensorMode">Sensor mode
+                    <select id="sensorMode" disabled>
+                        <option>Loading modes...</option>
+                    </select>
+                </label>
                 <div class="mode-readout" id="modeReadout">—</div>
             </div>
 
