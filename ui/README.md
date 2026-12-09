@@ -67,7 +67,7 @@ A real environment variable wins over the file.
 **Right column: controls.**
 
 - **Record.** Starts and stops an MP4 recording, written on the UI's computer. Its fps is the **measured** ingest rate, and every ingested frame is written once, so the frame count matches real time. The file is named `recording_<n>_<fps>fps_<length>.mp4` and renamed to the length it really ran.
-- **White Balance / Autofocus.** One job at a time; both buttons are disabled while one runs. The message shows how it really ended: the gains, the best Z, or why it failed. Autofocus sweeps ±2000 steps in 15 samples.
+- **Camera calibration / White Balance / Autofocus.** The camera panel shows measured settings or the reason a job failed. One job runs at a time. Autofocus sweeps ±2000 steps in 15 samples.
 - **Detail / Fast.** The sensor mode: full field of view, or the highest frame rate at a cropped field. The readout shows size, fps and "cropped". A mode this camera does not offer stays disabled.
 - **Jog.** Arrow buttons pan, **Focus + / −** move Z. Keyboard: arrow keys pan, Page Up / Page Down focus. Holding repeats every 110 ms, one request at a time. Every held direction is released when the window loses focus or the tab is hidden.
   Which delta each button sends is a camera-mounting calibration (`dir_delta` in `run_ui.py`): on this rig +x moves the picture left and +y moves it up. After remounting the camera, jog one axis at a time, note which way the picture goes, and update the table.
@@ -109,6 +109,8 @@ Everything except `/login`, `/logout` and `/health` needs a login. Without one, 
 | `/set_step/<axis>/<value>` | GET, POST | step size = value |
 | `/polarizer/control` | GET, POST | GET reads the angle. POST sends a jog, absolute optical angle, or optical zero scan to the Pi. |
 | `/camera/mode` | GET, POST | read or switch the sensor mode `{mode}` |
+| `/camera/controls` | GET, POST | Read camera settings or apply manual exposure, analogue gain, and red or blue gain |
+| `/camera/calibrate` | POST | Start blank-field calibration. Send `{"auto_expose": true}` for full auto-calibration |
 | `/white_balance` | POST | start a white balance (409 if a job is running) |
 | `/autofocus` | POST | start an autofocus (409 if a job is running) |
 | `/calibration_status` | GET | `{running, last}`, with `last` = `{label, ok, message}` |
@@ -180,7 +182,7 @@ python -m pytest -q
 - **It runs on Flask's development server** (`app.run(threaded=True)`), not a production WSGI server.
 - **The setpoint floor is −20 °C** (`TEMP_MIN` in `run_ui.py`), above the TC10's own limit.
 - The galvo panel's ±5 V range spans the ±2 V relay boundary; the UI does not stop you crossing it.
-- There are no camera sliders, on purpose: exposure, gains and frame rate are set once per sample. Use `scope.camera.set_controls()` or the MCP `camera_controls` tool.
+- **Full Auto-Calibrate** adjusts exposure and analogue gain for a blank field, then calibrates shading and white balance. **Manual camera calibration** lets you set exposure, analogue gain, and red or blue gain. **Calibrate Flat Field** uses the chosen exposure and analogue gain and measures new red and blue gains.
 - Several UIs jogging one stage interleave safely at the hardware, but can fight each other.
 
 ## Style-refactor backlog

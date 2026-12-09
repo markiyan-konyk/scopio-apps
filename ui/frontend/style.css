@@ -268,7 +268,12 @@ button:active, button.active { background: var(--accent-bright); border-color: v
 @keyframes blink { 50% { opacity: .25; } }
 @keyframes recpulse { 50% { box-shadow: 0 0 0 4px rgba(239,68,68,.25); } }
 
-.action-row { display: flex; gap: 10px; }
+.action-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.camera-fields {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px; border: 0; margin: 8px 0 0; padding: 0;
+}
+.camera-fields label { display: grid; gap: 4px; }
 .action-btn { flex: 1; min-height: 46px; background: var(--panel-2); border-color: var(--line); font-size: 14px; font-weight: 700; }
 .action-btn:disabled { opacity: .5; cursor: not-allowed; }
 .action-btn.busy { background: var(--accent); border-color: var(--accent); color: #06140e; }

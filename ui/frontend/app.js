@@ -293,7 +293,69 @@
         // ============================================================
         const autofocusBtn = $('autofocusBtn'), whiteBalanceBtn = $('whiteBalanceBtn');
         const calibrateCameraBtn = $('calibrateCameraBtn');
+        const manualCamera = $('manualCamera'), manualFields = $('manualCameraFields');
+        const flatFieldBtn = $('flatFieldBtn');
+        const cameraInputs = Array.from(manualFields.querySelectorAll('input'));
         const calibrationButtons = [autofocusBtn, whiteBalanceBtn, calibrateCameraBtn];
+        const showCameraStatus = text => { $('cameraJobStatus').textContent = text; };
+        let cameraBusy = false, manualReady = false, manualLoading = false;
+        const lastCameraValues = {};
+
+        function updateCameraControls() {
+            calibrationButtons.forEach(control => { control.disabled = cameraBusy; });
+            manualFields.disabled = cameraBusy || manualLoading || !manualReady;
+        }
+
+        async function refreshManualCamera() {
+            if (manualLoading) return;
+            manualLoading = true;
+            updateCameraControls();
+            try {
+                const values = await (await request('/camera/controls')).json();
+                cameraInputs.forEach(input => {
+                    lastCameraValues[input.name] = values[input.name];
+                    input.value = values[input.name] ?? '';
+                });
+                manualReady = true;
+            } catch (e) {
+                manualReady = false;
+                showCameraStatus('Could not read camera settings: ' + e.message);
+            } finally {
+                manualLoading = false;
+                updateCameraControls();
+            }
+        }
+
+        manualCamera.addEventListener('toggle', () => {
+            if (manualCamera.open && !cameraBusy) refreshManualCamera();
+        });
+        async function applyManualCamera() {
+            const settings = {};
+            cameraInputs.forEach(input => {
+                if (input.valueAsNumber !== lastCameraValues[input.name]) {
+                    settings[input.name] = input.valueAsNumber;
+                }
+            });
+            if (Object.keys(settings).length) {
+                await postJSON('/camera/controls', settings);
+                Object.assign(lastCameraValues, settings);
+            }
+        }
+
+        $('manualCameraForm').addEventListener('submit', async event => {
+            event.preventDefault();
+            cameraBusy = true;
+            updateCameraControls();
+            try {
+                await applyManualCamera();
+                showCameraStatus('Camera settings applied.');
+            } catch (e) {
+                showCameraStatus('Could not apply camera settings: ' + e.message);
+            } finally {
+                cameraBusy = false;
+                updateCameraControls();
+            }
+        });
         // Resolves with how the job ended ({label, ok, message}), or null on timeout.
         async function waitForCalibration(timeoutSec = 120) {
             for (let i = 0; i < timeoutSec; i++) {
@@ -305,19 +367,22 @@
             }
             return null;
         }
-        async function runCalibration(endpoint, button, label) {
-            const showStatus = text => { $('cameraJobStatus').textContent = text; };
-            calibrationButtons.forEach(control => { control.disabled = true; });
+        async function runCalibration(endpoint, button, label, options) {
+            cameraBusy = true;
+            updateCameraControls();
             button.classList.add('busy');
-            showStatus(label + ' started…');
+            showCameraStatus(label + ' started…');
             try {
-                await request(endpoint, { method: 'POST' });
+                if (options) await postJSON(endpoint, options);
+                else await request(endpoint, { method: 'POST' });
                 const last = await waitForCalibration();
-                if (!last) showStatus(label + ' is taking unusually long — check the server log.');
-                else showStatus(last.ok ? `${label} complete: ${last.message}.` : `${label} failed: ${last.message}`);
-            } catch (e) { showStatus(label + ' failed: ' + e.message); }
+                if (!last) showCameraStatus(label + ' is taking unusually long — check the server log.');
+                else showCameraStatus(last.ok ? `${label} complete: ${last.message}.` : `${label} failed: ${last.message}`);
+                if (last?.ok && manualCamera.open) await refreshManualCamera();
+            } catch (e) { showCameraStatus(label + ' failed: ' + e.message); }
             finally {
-                calibrationButtons.forEach(control => { control.disabled = false; });
+                cameraBusy = false;
+                updateCameraControls();
                 button.classList.remove('busy');
             }
         }
@@ -325,7 +390,18 @@
         whiteBalanceBtn.addEventListener('click', () => runCalibration('/white_balance', whiteBalanceBtn, 'White balance'));
         calibrateCameraBtn.addEventListener('click', () => {
             if (window.confirm('Prepare a uniformly illuminated blank field, then start camera calibration.')) {
-                runCalibration('/camera/calibrate', calibrateCameraBtn, 'Camera calibration');
+                runCalibration('/camera/calibrate', calibrateCameraBtn, 'Full auto-calibration', { auto_expose: true });
+            }
+        });
+
+        flatFieldBtn.addEventListener('click', () => {
+            if ($('manualCameraForm').reportValidity() &&
+                window.confirm('Prepare a uniformly illuminated blank field. Use the manual exposure for flat-field calibration?')) {
+                const fields = $('manualCameraForm').elements;
+                runCalibration('/camera/calibrate', flatFieldBtn, 'Flat-field calibration', {
+                    exposure: fields.exposure.valueAsNumber,
+                    analogue_gain: fields.analogue_gain.valueAsNumber,
+                });
             }
         });
 

@@ -121,8 +121,29 @@ __STYLE__
                 <div class="action-row">
                     <button id="whiteBalanceBtn" class="action-btn">White&nbsp;Balance</button>
                     <button id="autofocusBtn" class="action-btn">Autofocus</button>
-                    <button id="calibrateCameraBtn" class="action-btn">Calibrate Camera</button>
+                    <button id="calibrateCameraBtn" class="action-btn">Full Auto-Calibrate</button>
                 </div>
+                <details id="manualCamera">
+                    <summary>Manual camera calibration</summary>
+                    <form id="manualCameraForm">
+                        <fieldset id="manualCameraFields" class="camera-fields" disabled>
+                            <label>Exposure (µs)
+                                <input class="step-box" name="exposure" type="number" min="1" max="1000000" step="1" required>
+                            </label>
+                            <label>Analogue gain
+                                <input class="step-box" name="analogue_gain" type="number" min="1" max="16" step="any" required>
+                            </label>
+                            <label>Red gain
+                                <input class="step-box" name="red_gain" type="number" min="0.01" max="32" step="any" required>
+                            </label>
+                            <label>Blue gain
+                                <input class="step-box" name="blue_gain" type="number" min="0.01" max="32" step="any" required>
+                            </label>
+                            <button type="submit" class="action-btn">Apply</button>
+                            <button type="button" id="flatFieldBtn" class="action-btn">Calibrate Flat Field</button>
+                        </fieldset>
+                    </form>
+                </details>
                 <div class="message" id="cameraJobStatus" role="status"></div>
                 <div class="mode-switch" role="group" aria-label="Sensor mode">
                     <button class="mode-btn" id="modeDetail" data-mode="detail"

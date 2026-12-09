@@ -369,6 +369,50 @@ def test_camera_jobs_run_one_at_a_time_and_report_how_they_ended():
         run_ui.scope = real
 
 
+def test_manual_camera_controls_validate_and_forward_partial_settings():
+    from unittest.mock import Mock, patch
+
+    settings = {"exposure": 7000, "analogue_gain": 1.5, "red_gain": 1.8, "blue_gain": 1.2}
+    camera = Mock()
+    camera.get_controls.return_value = settings
+    camera.set_controls.return_value = settings
+    app = _authed_client()
+    with patch.object(run_ui, "scope", types.SimpleNamespace(camera=camera)):
+        assert app.get("/camera/controls").get_json() == settings
+        for invalid in ({}, {"exposure": 1.5}, {"analogue_gain": 17},
+                        {"red_gain": True}, {"blue_gain": 0}, {"framerate": 30}):
+            assert app.post("/camera/controls", json=invalid).status_code == 400
+        assert app.post("/camera/controls", json={"exposure": 7000}).status_code == 200
+        camera.set_controls.assert_called_once_with(exposure=7000)
+        with patch.dict(run_ui._camera_job, running="Full auto-calibration"):
+            assert app.post("/camera/controls", json={"exposure": 4000}).status_code == 409
+        assert camera.set_controls.call_count == 1
+
+
+def test_camera_calibration_forwards_auto_and_manual_settings():
+    from unittest.mock import Mock, patch
+
+    camera = Mock()
+    camera.calibrate.return_value = {
+        "exposure": 8000, "analogue_gain": 1.25, "red_gain": 1.2, "blue_gain": 1.5,
+    }
+    app = _authed_client()
+    with patch.object(run_ui, "scope", types.SimpleNamespace(camera=camera)):
+        assert app.post("/camera/calibrate", json={"auto_expose": "true"}).status_code == 400
+        for options in ({"auto_expose": True}, {"exposure": 7000, "analogue_gain": 2}):
+            assert app.post("/camera/calibrate", json=options).status_code == 200
+            for _ in range(100):
+                status = app.get("/calibration_status").get_json()
+                if not status["running"]:
+                    break
+                time.sleep(0.01)
+            assert not status["running"] and status["last"]["ok"]
+        assert camera.calibrate.call_args_list[0].kwargs == {"auto_expose": True}
+        assert camera.calibrate.call_args_list[1].kwargs == {
+            "auto_expose": False, "exposure": 7000, "analogue_gain": 2,
+        }
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

@@ -451,8 +451,38 @@ def screenshot():
     return jsonify({"filename": name, "path": path})
 
 
-# ---- camera calibration (autofocus + one-shot white balance) ----
-# No per-control camera sliders, on purpose; see ui/README.md.
+# ---- camera calibration and manual controls ----
+_MANUAL_CAMERA_LIMITS = {
+    "exposure": (1, 1_000_000),
+    "analogue_gain": (1, 16),
+    "red_gain": (0.01, 32),
+    "blue_gain": (0.01, 32),
+}
+
+
+@app.route("/camera/controls", methods=["GET", "POST"])
+@login_required
+def camera_controls():
+    try:
+        if request.method == "GET":
+            return jsonify(scope.camera.get_controls())
+        settings = request.get_json(silent=True)
+        if not isinstance(settings, dict) or not settings or settings.keys() - _MANUAL_CAMERA_LIMITS.keys():
+            return jsonify({"error": "Supply exposure, analogue_gain, red_gain or blue_gain"}), 400
+        for key, value in settings.items():
+            low, high = _MANUAL_CAMERA_LIMITS[key]
+            if type(value) not in (int, float) or not low <= value <= high:
+                return jsonify({"error": f"{key} must be a number between {low} and {high}"}), 400
+        if "exposure" in settings and settings["exposure"] % 1:
+            return jsonify({"error": "Exposure must be a whole number of microseconds"}), 400
+        with _camera_job["lock"]:
+            if _camera_job["running"]:
+                return jsonify({"error": f"{_camera_job['running']} already in progress"}), 409
+            return jsonify(scope.camera.set_controls(**settings))
+    except ScopioError as exc:
+        return jsonify({"error": str(exc)}), exc.status if exc.status in (400, 409, 422) else 503
+
+
 def _start_camera_job(label, work):
     """Run one camera job at a time in the background, keeping how it ended for /calibration_status."""
     with _camera_job["lock"]:
@@ -483,11 +513,22 @@ def _start_camera_job(label, work):
 @app.route("/camera/calibrate", methods=["POST"])
 @login_required
 def calibrate_camera():
-    def work():
-        result = scope.camera.calibrate()
-        return f"red {result['red_gain']:.2f}, blue {result['blue_gain']:.2f}"
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict) or type(body.get("auto_expose", False)) is not bool:
+        return jsonify({"error": "auto_expose must be a boolean"}), 400
+    auto_expose = body.get("auto_expose", False)
+    manual = {key: body[key] for key in ("exposure", "analogue_gain") if key in body}
 
-    return _start_camera_job("Camera calibration", work)
+    def work():
+        result = scope.camera.calibrate(auto_expose=auto_expose, **manual)
+        gains = f"red {result['red_gain']:.2f}, blue {result['blue_gain']:.2f}"
+        if auto_expose:
+            return f"{result['exposure']} µs, analogue gain {result['analogue_gain']:.2f}, {gains}"
+        return gains
+
+    return _start_camera_job("Full auto-calibration" if auto_expose else "Flat-field calibration", work)
 
 
 @app.route("/white_balance", methods=["POST"])
