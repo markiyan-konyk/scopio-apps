@@ -118,6 +118,139 @@
         const polarizerManual = $('polarizerManual');
         const polarizerClearReferences = $('polarizerClearReferences');
         let polarizerBusy = false, polarizerManualAvailable = false;
+        const curvePanel = $('polarizerCurvePanel');
+        const curveCanvas = $('polarizerCurvePlot');
+        const curveStatus = $('polarizerCurveStatus');
+        const curveOpen = $('polarizerCurveOpen');
+        let curveData = null, curveTimer, curveRequest = 0, trackingCurve = false;
+
+        function drawPolarizerCurve() {
+            if (curvePanel.hidden) return;
+            const samples = curveData?.samples || [];
+            const box = curveCanvas.getBoundingClientRect();
+            const width = box.width, height = box.height;
+            const ratio = window.devicePixelRatio || 1;
+            curveCanvas.width = Math.round(width * ratio);
+            curveCanvas.height = Math.round(height * ratio);
+            const ctx = curveCanvas.getContext('2d');
+            ctx.scale(ratio, ratio);
+            if (!samples.length || width < 100 || height < 70) return;
+
+            const styles = getComputedStyle(curvePanel);
+            const intensityColor = styles.getPropertyValue('--accent-bright').trim();
+            const adcColor = getComputedStyle($('polarizerCurveAdc')).color;
+            const grid = styles.getPropertyValue('--line').trim();
+            const muted = styles.getPropertyValue('--muted').trim();
+            const timeMax = Math.max(1, samples.at(-1).elapsed_s);
+            const volts = samples.some(sample => Number.isFinite(sample.adc_voltage_v));
+            const adcKey = volts ? 'adc_voltage_v' : 'adc_counts';
+            const adcValues = samples.map(sample => sample[adcKey]).filter(Number.isFinite);
+            const adcMin = Math.min(0, ...adcValues);
+            const adcMax = Math.max(volts ? 3.3 : 1, ...adcValues);
+            const left = 36, right = width - 54, top = 9, bottom = height - 34;
+            const x = elapsed => left + elapsed / timeMax * (right - left);
+            const y = fraction => bottom - fraction * (bottom - top);
+
+            ctx.font = '11px monospace';
+            ctx.textBaseline = 'middle';
+            for (let tick = 0; tick <= 4; tick++) {
+                const fraction = tick / 4;
+                const row = y(fraction);
+                ctx.strokeStyle = grid;
+                ctx.beginPath();
+                ctx.moveTo(left, row);
+                ctx.lineTo(right, row);
+                ctx.stroke();
+                ctx.textAlign = 'right';
+                ctx.fillStyle = intensityColor;
+                ctx.fillText(Math.round(255 * fraction), left - 5, row);
+                ctx.textAlign = 'left';
+                ctx.fillStyle = adcColor;
+                ctx.fillText((adcMin + fraction * (adcMax - adcMin)).toFixed(volts ? 2 : 0), right + 5, row);
+                ctx.textAlign = 'center';
+                ctx.fillStyle = muted;
+                ctx.fillText((timeMax * fraction).toFixed(timeMax < 10 ? 1 : 0), x(timeMax * fraction), bottom + 11);
+            }
+            ctx.fillText('Elapsed time (s)', (left + right) / 2, height - 7);
+
+            function drawSeries(key, color, dash, min, max) {
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 2;
+                ctx.setLineDash(dash);
+                ctx.beginPath();
+                let connected = false;
+                for (const sample of samples) {
+                    const value = sample[key];
+                    if (!Number.isFinite(value)) {
+                        connected = false;
+                        continue;
+                    }
+                    const sx = x(sample.elapsed_s), sy = y((value - min) / (max - min));
+                    if (!connected || sample.segment_start) {
+                        ctx.moveTo(sx, sy);
+                        ctx.lineTo(sx + 0.1, sy);
+                    } else ctx.lineTo(sx, sy);
+                    connected = true;
+                }
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+            drawSeries('intensity', intensityColor, [], 0, 255);
+            drawSeries(adcKey, adcColor, [5, 4], adcMin, adcMax);
+        }
+
+        function paintPolarizerCurve(data) {
+            curveData = data;
+            const latest = data.samples.at(-1);
+            $('polarizerCurveIntensity').textContent = latest
+                ? `Camera intensity ${latest.intensity.toFixed(1)}` : 'Camera intensity';
+            $('polarizerCurveAdc').textContent = !latest ? 'ADC voltage (V)' : Number.isFinite(latest.adc_voltage_v)
+                ? `ADC voltage ${latest.adc_voltage_v.toFixed(3)} V` : `ADC ${latest.adc_counts} counts (scale unavailable)`;
+            const timestamp = data.started_at ? new Date(data.started_at).toLocaleString() : '';
+            const parts = [data.state === 'running' ? 'Live' : timestamp,
+                           data.message, data.storage_error].filter(Boolean);
+            const message = parts.join(' · ');
+            if (curveStatus.textContent !== message) curveStatus.textContent = message;
+            drawPolarizerCurve();
+        }
+
+        async function refreshPolarizerCurve() {
+            if (curvePanel.hidden) return;
+            clearTimeout(curveTimer);
+            const requestId = ++curveRequest;
+            try {
+                const data = await (await request('/polarizer/curve')).json();
+                if (requestId === curveRequest) paintPolarizerCurve(data);
+            } catch (error) {
+                if (requestId === curveRequest) curveStatus.textContent = error.message;
+            } finally {
+                if (requestId === curveRequest && !curvePanel.hidden &&
+                    (trackingCurve || curveData?.state === 'running')) {
+                    curveTimer = setTimeout(refreshPolarizerCurve, 1000);
+                }
+            }
+        }
+
+        function showPolarizerCurve() {
+            curvePanel.hidden = false;
+            curveOpen.setAttribute('aria-expanded', 'true');
+            if (!curveData) curveStatus.textContent = 'Loading calibration curve…';
+            drawPolarizerCurve();
+            refreshPolarizerCurve();
+        }
+
+        curveOpen.addEventListener('click', () => {
+            showPolarizerCurve();
+            curvePanel.scrollIntoView({block: 'nearest'});
+        });
+        $('polarizerCurveHide').addEventListener('click', () => {
+            curvePanel.hidden = true;
+            curveOpen.setAttribute('aria-expanded', 'false');
+            curveRequest++;
+            clearTimeout(curveTimer);
+            curveOpen.focus();
+        });
+        window.addEventListener('resize', drawPolarizerCurve);
 
         function paintPolarizerReferences(data) {
             polarizerManualAvailable = Array.isArray(data.reference_angles_deg);
@@ -147,12 +280,22 @@
             polarizerControls.disabled = true;
             polarizerManual.disabled = true;
             polarizerStatus.textContent = pending;
+            let watching = command?.operation === 'calibrate' || command?.operation === 'zero';
+            if (watching) {
+                trackingCurve = true;
+                showPolarizerCurve();
+            }
             try {
                 const response = command
                     ? await postJSON('/polarizer/control', command)
                     : await request('/polarizer/control');
                 let data = await response.json();
                 if (data.calibrating) {
+                    if (!watching) {
+                        watching = true;
+                        trackingCurve = true;
+                        showPolarizerCurve();
+                    }
                     complete = await followPolarizerSweep(data);
                     data = await (await request('/polarizer/control')).json();
                 }
@@ -175,6 +318,10 @@
                 polarizerStatus.textContent = error.message;
             } finally {
                 polarizerBusy = false;
+                if (watching) {
+                    trackingCurve = false;
+                    refreshPolarizerCurve();
+                }
                 polarizerStop.hidden = true;
                 polarizerManual.disabled = !polarizerManualAvailable;
                 polarizerRefresh.disabled = false;

@@ -358,6 +358,20 @@ button:active, button.active { background: var(--accent-bright); border-color: v
 .polarizer-references > div { display: grid; gap: 4px; text-align: center; }
 .polarizer-references .action-btn { padding: 0 4px; }
 #polarizerZeroForm > button { align-self: flex-start; }
+#polarizerCurveOpen { align-self: flex-start; }
+.polarizer-curve {
+    display: grid; flex: 0 0 auto; gap: 8px; min-width: 0;
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+}
+.polarizer-curve[hidden] { display: none; }
+.polarizer-curve-legend {
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px;
+    font: 12px var(--mono);
+}
+#polarizerCurveIntensity { color: var(--accent-bright); }
+#polarizerCurveAdc { color: #8bc9ff; }
+#polarizerCurvePlot { display: block; width: 100%; height: clamp(112px, 25vh, 260px); }
+#polarizerCurveStatus { margin: 0; }
 
 /* Recording duration */
 .duration-row { display: flex; align-items: flex-end; gap: 8px; }
@@ -428,6 +442,8 @@ button:active, button.active { background: var(--accent-bright); border-color: v
     body { overflow: auto; }
     main { grid-template-columns: 1fr; height: auto; min-height: 100vh; }
     .camera-pane { height: 52vh; }
+    .camera-pane:has(.polarizer-curve:not([hidden])) { height: auto; }
+    .camera-pane:has(.polarizer-curve:not([hidden])) .video-frame { flex: none; height: 46vh; }
     .panel { overflow: visible; }
     .library { grid-column: auto; grid-row: auto; order: 3; flex-wrap: wrap; }
 }

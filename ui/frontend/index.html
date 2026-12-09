@@ -109,6 +109,19 @@ __STYLE__
                 </div>
                 <div class="tool-banner" id="toolBanner"></div>
             </div>
+            <section class="polarizer-curve" id="polarizerCurvePanel" aria-labelledby="polarizerCurveTitle" hidden>
+                <div class="polarizer-header">
+                    <h2 class="section-title" id="polarizerCurveTitle">Polarizer calibration curve</h2>
+                    <button type="button" class="ghost-btn" id="polarizerCurveHide">Hide plot</button>
+                </div>
+                <div class="polarizer-curve-legend">
+                    <span id="polarizerCurveIntensity">Camera intensity</span>
+                    <span id="polarizerCurveAdc">ADC voltage (V)</span>
+                </div>
+                <canvas id="polarizerCurvePlot" role="img"
+                        aria-label="Camera intensity and ADC reading against elapsed calibration time"></canvas>
+                <p class="measure-readout" id="polarizerCurveStatus" role="status"></p>
+            </section>
         </section>
 
         <!-- ===== RIGHT: controls ===== -->
@@ -195,6 +208,8 @@ __STYLE__
                     <button type="button" class="action-btn" id="polarizerRefresh">Read angle</button>
                 </div>
                 <div class="measure-readout" id="polarizerReadout" aria-live="polite"></div>
+                <button type="button" class="action-btn" id="polarizerCurveOpen"
+                        aria-controls="polarizerCurvePanel" aria-expanded="false">View calibration curve</button>
                 <div class="polarizer-row">
                     <button type="button" class="action-btn" id="polarizerAuto" disabled>Auto-calibrate</button>
                     <button type="button" class="action-btn" id="polarizerStop" hidden>Stop calibration</button>

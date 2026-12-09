@@ -378,6 +378,17 @@ def set_step(axis, value):
 
 
 # ---- polarizer ----
+@app.route("/polarizer/curve")
+@login_required
+def polarizer_curve():
+    try:
+        return jsonify(scope.call_service("polarizer/curve"))
+    except ScopioError as exc:
+        if exc.status == 404:
+            return jsonify({"error": "Calibration curves are unavailable on this microscope"}), 404
+        return jsonify({"error": str(exc)}), 503
+
+
 @app.route("/polarizer/control", methods=["GET", "POST"])
 @login_required
 def polarizer_control():

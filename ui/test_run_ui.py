@@ -226,6 +226,25 @@ def test_polarizer_commands_use_the_gateway_and_return_measured_position(monkeyp
     assert len(commands) == 7
 
 
+def test_polarizer_curve_returns_live_or_saved_samples(monkeypatch):
+    curve = {"state": "running", "message": "Scanning", "started_at": "2026-12-09T12:00:00+00:00",
+             "storage_error": "", "samples": [{"elapsed_s": 1.2, "motor_steps": 240,
+                                               "intensity": 25.0, "adc_counts": 12000,
+                                               "adc_voltage_v": 1.5, "segment_start": True}]}
+
+    def read_curve(path):
+        assert path == "polarizer/curve"
+        return curve
+
+    monkeypatch.setattr(run_ui, "scope", types.SimpleNamespace(call_service=read_curve))
+    url = "/polarizer/curve"
+    assert run_ui.app.test_client().get(url).status_code == 401
+    app = _authed_client()
+    assert app.get(url).get_json() == curve
+    curve.update(state="stopped", message="Calibration stopped")
+    assert app.get(url).get_json() == curve
+
+
 def test_polarizer_can_start_monitor_and_stop_automatic_calibration(monkeypatch):
     calls = []
 
