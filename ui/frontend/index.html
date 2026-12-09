@@ -67,6 +67,7 @@ __STYLE__
                     <button id="tempEnableBtn" class="temp-enable"
                             title="Switch the TEC output on/off (nothing heats or cools until this is on)">Enable</button>
                 </div>
+                <button id="tempProgramOpen" class="action-btn" type="button">Program &amp; live plots</button>
             </section>
 
             <!-- Where clips land: the UI server's disk, so the panel names that machine. -->
@@ -285,6 +286,49 @@ __STYLE__
             </div>
         </div>
     </div>
+
+    <dialog id="tempProgramDialog" class="temp-dialog" aria-labelledby="tempProgramTitle">
+        <header>
+            <h2 id="tempProgramTitle">Temperature program</h2>
+            <form method="dialog"><button class="ghost-btn">Close</button></form>
+        </header>
+        <div class="temp-plots">
+            <figure>
+                <figcaption>Measured temperature <output id="tempPlotValue">—</output></figcaption>
+                <canvas id="tempPlot" role="img" aria-label="Measured temperature over the last five minutes"></canvas>
+            </figure>
+            <figure>
+                <figcaption>TEC current <output id="tecPlotValue">—</output></figcaption>
+                <canvas id="tecPlot" role="img" aria-label="TEC current over the last five minutes"></canvas>
+            </figure>
+        </div>
+        <form id="tempProgramForm">
+            <div id="tempProgramSteps"></div>
+            <div class="temp-program-actions">
+                <button id="tempAddStep" type="button" class="ghost-btn">Add step</button>
+                <button id="tempRun" type="submit" class="action-btn primary" disabled>Run and record</button>
+                <button id="tempStop" type="button" class="action-btn" disabled>Stop</button>
+                <a id="tempDownload" hidden download>Download CSV</a>
+            </div>
+        </form>
+        <p id="tempProgramStatus" role="status"></p>
+        <p id="tempProgramError" role="alert"></p>
+        <template id="tempStepTemplate">
+            <fieldset class="temp-step">
+                <legend></legend>
+                <label>Type
+                    <select name="kind">
+                        <option value="warm">Warming ramp</option>
+                        <option value="cool">Cooling ramp</option>
+                        <option value="hold">Constant temperature</option>
+                    </select>
+                </label>
+                <label><span class="temp-target-label"></span><input name="target" type="number" step="any" required></label>
+                <label><span class="temp-amount-label"></span><input name="amount" type="number" min="0" step="any" required></label>
+                <button type="button" class="ghost-btn">Remove</button>
+            </fieldset>
+        </template>
+    </dialog>
 
     <!-- ===== Mobile control overlay ===== -->
     <div class="mobile-overlay" id="mobileOverlay">

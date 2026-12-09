@@ -286,6 +286,73 @@ def test_polarizer_reports_device_refusal_and_missing_service(monkeypatch):
     assert "unavailable" in response.get_json()["error"]
 
 
+def test_temperature_program_forwards_steps_and_can_stop():
+    from unittest.mock import Mock, patch
+
+    steps = [{"kind": "warm", "target": 24, "rate": 2},
+             {"kind": "hold", "target": 24, "duration_s": 30},
+             {"kind": "cool", "target": 20, "rate": 1}]
+    reply = {"state": "running", "step": 1, "steps": 3, "run_id": "f" * 32}
+    temperature = Mock()
+    temperature.call.side_effect = [reply, reply, {**reply, "state": "stopped"}]
+    with patch.object(run_ui, "scope", types.SimpleNamespace(temperature=temperature)):
+        app = _authed_client()
+        assert app.post("/temperature/program", json={"units": "C", "steps": steps}).get_json() == reply
+        temperature.call.assert_called_once_with("program_start", steps, "C")
+        assert app.get("/temperature/program").get_json() == reply
+        temperature.call.assert_called_with("program_status")
+        assert app.post("/temperature/program/stop").get_json()["state"] == "stopped"
+        temperature.call.assert_called_with("program_stop")
+
+
+def test_temperature_program_rejects_out_of_range_targets_and_nonpositive_rates():
+    from unittest.mock import Mock, patch
+
+    temperature = Mock()
+    body = {"units": "F", "steps": [{"kind": "warm", "target": 300, "rate": 2}]}
+    with patch.object(run_ui, "scope", types.SimpleNamespace(temperature=temperature)):
+        app = _authed_client()
+        assert app.post("/temperature/program", json=body).status_code == 400
+        body["steps"][0].update(target=77, rate=0)
+        assert app.post("/temperature/program", json=body).status_code == 400
+        assert run_ui.app.test_client().post("/temperature/program/stop").status_code == 401
+        temperature.call.assert_not_called()
+
+
+def test_temperature_status_supplies_current_and_suppresses_stale_samples():
+    from unittest.mock import patch
+
+    fresh_state = run_ui.State()
+    fresh_state.temp_at = time.monotonic()
+    fresh_state.temp = {"connected": True, "temperature": 22.0, "current": -0.5, "units": "C"}
+    with patch.object(run_ui, "state", fresh_state):
+        app = _authed_client()
+        data = app.get("/temperature/status").get_json()
+        assert data["current"] == -0.5 and data["sample"] == fresh_state.temp_at
+        fresh_state.temp_at -= 20
+        data = app.get("/temperature/status").get_json()
+        assert data["connected"] is False and data["current"] is None
+
+
+def test_temperature_recording_download_requires_login_and_valid_id():
+    from unittest.mock import Mock, patch
+
+    run_id = "a" * 32
+    csv = b"temperature,current_a\r\n24.5,-0.5\r\n"
+    temperature = Mock()
+    temperature.recording.return_value = csv
+    with patch.object(run_ui, "scope", types.SimpleNamespace(temperature=temperature)):
+        app = _authed_client()
+        assert run_ui.app.test_client().get(f"/temperature/recordings/{run_id}").status_code == 401
+        assert app.get("/temperature/recordings/bad-id").status_code == 404
+        temperature.recording.assert_not_called()
+        response = app.get(f"/temperature/recordings/{run_id}")
+        assert response.data == csv
+        assert response.mimetype == "text/csv"
+        assert f"temperature_{run_id}.csv" in response.headers["Content-Disposition"]
+        temperature.recording.assert_called_once_with(run_id)
+
+
 def test_the_page_ships_the_script_byte_for_byte():
     """The assets are inlined after Jinja renders, so they reach the page byte for byte."""
     page = _authed_client().get("/").get_data(as_text=True)

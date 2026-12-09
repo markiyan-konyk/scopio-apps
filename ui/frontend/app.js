@@ -76,7 +76,7 @@
         const keyMap = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', PageUp: 'page_up', PageDown: 'page_down' };
         document.addEventListener('keydown', e => {
             if (e.key === 'Escape') { $('calibModal').classList.remove('show'); cancelTool(); return; }
-            if (e.target.tagName === 'INPUT') return;
+            if (e.target.tagName === 'INPUT' || e.target.closest?.('#tempProgramDialog')) return;
             const dir = keyMap[e.key];
             if (!dir) return;
             e.preventDefault();
@@ -857,6 +857,15 @@
         const tempRead = $('tempRead'), tempSet = $('tempSet'), tempEnableBtn = $('tempEnableBtn');
         const tempSection = document.querySelector('.temp-section');
         let tempConnected = false, tempOn = false, tempEditing = false, tempUnit = 'C';
+        let tempFaults = [];
+        const tempDialog = $('tempProgramDialog'), tempSteps = $('tempProgramSteps');
+        const tempForm = $('tempProgramForm'), tempAddStep = $('tempAddStep');
+        const tempHistory = [], historyMs = 5 * 60 * 1000;
+        let program = null, programPending = false, programVersion = 0;
+        let programPollError = '', programActionError = '';
+        let lastSample = null, chartUnit = '', draftUnit = null;
+        const unitLabel = unit => ['C', 'F'].includes(unit) ? '°' + unit : unit;
+        const canProgram = unit => ['C', 'K', 'F'].includes(unit);
 
         // Don't fight the operator: while the box has focus, polling leaves it alone.
         tempSet.addEventListener('focus', () => { tempEditing = true; });
@@ -868,11 +877,11 @@
             const t = d.temperature, unit = d.units || 'C';
             // Built from nodes, not innerHTML: `units` is instrument data.
             const unitEl = document.createElement('i');
-            unitEl.textContent = '°' + unit;
+            unitEl.textContent = unitLabel(unit);
             tempRead.replaceChildren(t === null || t === undefined ? '—' : t.toFixed(2), unitEl);
             tempUnit = unit;
             // grey = idle, amber = driving, green = in tolerance, red = offline/fault
-            const faults = d.faults || [];
+            const faults = tempFaults = d.faults || [];
             let cls = 'fault';
             if (tempConnected && !faults.length) cls = !tempOn ? 'off' : (d.in_tolerance ? 'stable' : 'on');
             tempRead.className = 'temp-read ' + cls;
@@ -882,15 +891,19 @@
 
             tempEnableBtn.classList.toggle('on', tempOn && tempConnected);
             tempEnableBtn.textContent = tempOn ? 'Enabled' : 'Enable';
-            tempEnableBtn.disabled = !tempConnected;
             tempSection.classList.toggle('disabled', !tempConnected);
             if (!tempEditing && d.setpoint !== null && d.setpoint !== undefined)
                 tempSet.value = d.setpoint.toFixed(1);
+            if (tempConnected && draftUnit === null && canProgram(tempUnit)) {
+                draftUnit = tempUnit;
+                labelTempSteps();
+            }
+            paintProgram();
         }
 
         tempSet.addEventListener('change', async () => {
             const v = parseFloat(tempSet.value);
-            if (!isFinite(v)) return;
+            if (tempSet.disabled || !Number.isFinite(v)) return;
             try {
                 const d = await (await postJSON('/temperature/set', { setpoint: v })).json();
                 if (d.error) throw new Error(d.error);
@@ -900,7 +913,7 @@
         });
 
         tempEnableBtn.addEventListener('click', async () => {
-            if (!tempConnected) { msg('Temperature controller offline'); return; }
+            if (tempEnableBtn.disabled) return;
             const want = !tempOn;
             tempEnableBtn.disabled = true;
             try {
@@ -909,14 +922,195 @@
                 paintTemp(d);
                 msg(want ? 'TEC output enabled.' : 'TEC output disabled.');
             } catch (e) { msg('TEC switch failed: ' + e.message); }
-            finally { tempEnableBtn.disabled = !tempConnected; }
+            finally { paintProgram(); }
         });
 
-        async function pollTemp() {
-            try { paintTemp(await (await request('/temperature/status')).json()); }
-            catch (e) { paintTemp({ connected: false }); }
+        function paintProgram() {
+            const running = program?.state === 'running';
+            const locked = programPending || running;
+            tempSet.disabled = tempEnableBtn.disabled = !tempConnected || locked;
+            $('tempRun').disabled = locked || !program || program.state === 'unsupported' ||
+                Boolean(programPollError) || !tempConnected || !tempOn || Boolean(tempFaults.length) ||
+                !draftUnit || draftUnit !== tempUnit || !tempSteps.children.length;
+            $('tempStop').disabled = programPending || !running;
+            tempAddStep.disabled = tempSteps.children.length >= 100;
+            const download = $('tempDownload');
+            download.hidden = !program?.run_id || locked;
+            if (!download.hidden) download.href = '/temperature/recordings/' + encodeURIComponent(program.run_id);
+            const state = { running: 'Running', completed: 'Completed', stopped: 'Stopped', failed: 'Failed' };
+            const status = program?.run_id
+                ? `${state[program.state]} · Step ${program.step} of ${program.steps}`
+                : program?.state === 'unsupported' ? 'Update the Pi backend to run temperature programs.'
+                : tempConnected && !tempOn ? 'Enable TEC output in the Temperature panel before running.' : '';
+            $('tempProgramStatus').textContent = status;
+            $('tempProgramError').textContent = programActionError || programPollError || program?.error ||
+                (tempConnected && tempFaults.length ? 'Controller fault: ' + tempFaults.join(', ') : '') ||
+                (tempConnected && draftUnit && draftUnit !== tempUnit
+                    ? 'Controller units changed. Remove the existing steps and enter new targets.' : '');
         }
-        setInterval(pollTemp, 2000); pollTemp();
+
+        function labelTempSteps() {
+            const unit = draftUnit ? unitLabel(draftUnit) : 'degrees';
+            Array.from(tempSteps.children).forEach((row, index) => {
+                row.querySelector('legend').textContent = 'Step ' + (index + 1);
+                row.querySelector('.temp-target-label').textContent = `Target (${unit})`;
+                row.querySelector('.temp-amount-label').textContent =
+                    row.querySelector('[name="kind"]').value === 'hold' ? 'Duration (s)' : `Rate (${unit}/min)`;
+            });
+        }
+
+        function addTempStep() {
+            if (!tempSteps.children.length && tempConnected && canProgram(tempUnit)) draftUnit = tempUnit;
+            const row = $('tempStepTemplate').content.firstElementChild.cloneNode(true);
+            row.querySelector('select').addEventListener('change', labelTempSteps);
+            row.querySelector('button').addEventListener('click', () => {
+                row.remove();
+                if (!tempSteps.children.length) draftUnit = null;
+                labelTempSteps();
+                paintProgram();
+                tempAddStep.focus();
+            });
+            tempSteps.append(row);
+            labelTempSteps();
+            paintProgram();
+        }
+
+        async function programCommand(path, body) {
+            programVersion += 1;
+            programPending = true;
+            programActionError = '';
+            paintProgram();
+            try { program = await (await postJSON(path, body)).json(); }
+            catch (e) { programActionError = e.message; }
+            finally {
+                programPending = false;
+                paintProgram();
+            }
+        }
+
+        tempForm.addEventListener('submit', event => {
+            event.preventDefault();
+            if ($('tempRun').disabled) return;
+            const steps = Array.from(tempSteps.children, row => {
+                const kind = row.querySelector('[name="kind"]').value;
+                const target = row.querySelector('[name="target"]').valueAsNumber;
+                const amount = row.querySelector('[name="amount"]').valueAsNumber;
+                return { kind, target, [kind === 'hold' ? 'duration_s' : 'rate']: amount };
+            });
+            programCommand('/temperature/program', { steps, units: draftUnit });
+        });
+        $('tempStop').addEventListener('click', () => programCommand('/temperature/program/stop', {}));
+        tempAddStep.addEventListener('click', addTempStep);
+        addTempStep();
+
+        function drawTempPlot(canvas, field, unit, now) {
+            const { width, height } = canvas.getBoundingClientRect();
+            const pixelRatio = window.devicePixelRatio || 1;
+            canvas.width = Math.round(width * pixelRatio);
+            canvas.height = Math.round(height * pixelRatio);
+            const ctx = canvas.getContext('2d');
+            ctx.scale(pixelRatio, pixelRatio);
+            const values = tempHistory.map(point => point[field]).filter(Number.isFinite);
+            ctx.font = '11px system-ui';
+            ctx.fillStyle = '#a2b9ac';
+            if (!values.length) {
+                ctx.fillText('Waiting for readings', 6, 16);
+                return;
+            }
+            const min = Math.min(...values), max = Math.max(...values);
+            const margin = Math.max((max - min) * 0.10, 0.01);
+            const low = min - margin, high = max + margin;
+            const left = 68, bottom = height - 21, right = width - 12;
+            ctx.strokeStyle = '#375146';
+            ctx.beginPath();
+            ctx.moveTo(left, 12);
+            ctx.lineTo(left, bottom);
+            ctx.lineTo(right, bottom);
+            ctx.stroke();
+            ctx.fillText(high.toFixed(2) + ' ' + unit, 2, 16);
+            ctx.fillText(low.toFixed(2) + ' ' + unit, 2, bottom);
+            ctx.fillText('−5 min', left, height - 5);
+            ctx.fillText('Now', right - 23, height - 5);
+            ctx.strokeStyle = ctx.fillStyle = '#6ee7b7';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            let continuous = false;
+            for (const sample of tempHistory) {
+                if (!Number.isFinite(sample[field])) {
+                    continuous = false;
+                    continue;
+                }
+                const x = right - (now - sample.time) / historyMs * (right - left);
+                const y = bottom - (sample[field] - low) / (high - low) * (bottom - 12);
+                if (continuous) ctx.lineTo(x, y);
+                else {
+                    ctx.moveTo(x, y);
+                    ctx.fillRect(x - 1, y - 1, 2, 2);
+                }
+                continuous = true;
+            }
+            ctx.stroke();
+        }
+
+        function repaintTempPlots() {
+            if (!tempDialog.open) return;
+            const now = performance.now();
+            while (tempHistory.length && tempHistory[0].time < now - historyMs) tempHistory.shift();
+            drawTempPlot($('tempPlot'), 'temperature', unitLabel(chartUnit), now);
+            drawTempPlot($('tecPlot'), 'current', 'A', now);
+        }
+
+        function sampleTemp(d) {
+            const now = performance.now();
+            if (d.connected && chartUnit !== d.units) {
+                tempHistory.length = 0;
+                chartUnit = d.units;
+            }
+            if (d.connected && d.sample !== lastSample) {
+                tempHistory.push({ time: now, temperature: d.temperature, current: d.current });
+                lastSample = d.sample;
+            }
+            if (!d.connected && (tempHistory.at(-1)?.temperature != null || tempHistory.at(-1)?.current != null))
+                tempHistory.push({ time: now, temperature: null, current: null });
+            while (tempHistory.length && tempHistory[0].time < now - historyMs) tempHistory.shift();
+            $('tempPlotValue').textContent = Number.isFinite(d.temperature)
+                ? d.temperature.toFixed(2) + ' ' + unitLabel(d.units) : '—';
+            $('tecPlotValue').textContent = Number.isFinite(d.current) ? d.current.toFixed(3) + ' A' : '—';
+            repaintTempPlots();
+        }
+
+        $('tempProgramOpen').addEventListener('click', () => {
+            tempDialog.showModal();
+            repaintTempPlots();
+        });
+        window.addEventListener('resize', repaintTempPlots);
+
+        async function pollTemp() {
+            let data;
+            try { data = await (await request('/temperature/status')).json(); }
+            catch (e) { data = { connected: false }; }
+            paintTemp(data);
+            sampleTemp(data);
+            setTimeout(pollTemp, 1000);
+        }
+        async function pollTempProgram() {
+            if (!programPending) {
+                const version = programVersion;
+                try {
+                    const status = await (await request('/temperature/program')).json();
+                    if (version === programVersion) {
+                        program = status;
+                        programPollError = '';
+                    }
+                } catch (e) {
+                    if (version === programVersion) programPollError = e.message;
+                }
+                paintProgram();
+            }
+            setTimeout(pollTempProgram, 2000);
+        }
+        pollTemp();
+        pollTempProgram();
 
         // ============================================================
         //  Mobile mode

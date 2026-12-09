@@ -60,6 +60,7 @@ A real environment variable wins over the file.
 - **Laser.** One switch, the only amber control on the page. It is disabled while the relay is offline or the microscope is unreachable, and then shows the last state it reported. Offline is unknown, not off: a last state of ON reads "Relay offline — assume LIVE".
 - **Galvo.** X (CH1) and Y (CH2), ±5 V. Moving a slider or typing a value only *stages* it; nothing reaches the AWG. **Update Galvo** sends one sequenced `move_xy` for both axes, and the message says which axes moved and whether a ±2 V relay switch happened. Every 3 s the panel shows where the mirrors really are, including moves made by other clients, unless you have a value staged.
 - **Temperature.** The reading, a setpoint box and **Enable**. Typing a setpoint (−20 … 120 °C, then Enter) only stores it. Nothing heats or cools until **Enable** is on. The reading's colour is the status: grey idle, amber driving, green in tolerance, red offline or faulted (hover for the fault).
+  Open **Program & live plots** to see the last five minutes of measured temperature and TEC current and to configure a sequence. Add warming ramps, cooling ramps, or constant-temperature holds in order. Ramp rates are degrees per minute in the active controller units. Hold duration starts when the setpoint is commanded. Enable the TEC and select **Run and record**. The Pi runs and records the sequence if you close the UI. **Stop** holds the last commanded setpoint with TEC output enabled. After the run ends, select **Download CSV**. Programs require the matching SCOPIO backend.
 - **Save Clips To.** The folder on **the computer running `run_ui.py`** where clips and screenshots go, with that computer's name shown. It cannot change during a recording.
 
 **Centre: video.** The live view, with X/Y/Z stage position in the corner. The status pill says "Microscope unreachable", "Stage unavailable" or "Controller online"; hover for the reason. **Phone** opens phone mode; **Lock** logs out.
@@ -123,6 +124,9 @@ Everything except `/login`, `/logout` and `/health` needs a login. Without one, 
 | `/temperature/status` | GET | reading, setpoint, output, in tolerance, units, faults |
 | `/temperature/set` | POST | `{setpoint}`, −20 … 120 → `set_setpoint` |
 | `/temperature/output` | POST | `{on}` → `output` |
+| `/temperature/program` | GET, POST | Read program status or start a sequence with `{units, steps}` |
+| `/temperature/program/stop` | POST | Stop the sequence at the last commanded setpoint |
+| `/temperature/recordings/<run_id>` | GET | Download the Pi's CSV recording |
 | `/set_recording_setting` | POST | `{setting: "duration", value: seconds \| null}` |
 | `/start_recording` | POST | start (409 if one is running; 503 with no video yet) |
 | `/stop_recording` | POST | stop, waiting up to 15 s for the file to close |

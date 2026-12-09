@@ -161,6 +161,45 @@ main {
 .temp-enable:disabled { opacity: .5; cursor: not-allowed; }
 .temp-section.disabled .temp-set { opacity: .5; }
 
+.temp-dialog {
+    width: min(700px, calc(100% - 24px)); max-height: calc(100dvh - 24px);
+    padding: 20px; background: var(--panel); color: var(--text);
+    border: 1px solid var(--line); border-radius: 12px;
+}
+.temp-dialog::backdrop { background: #050a08bb; }
+.temp-dialog header, .temp-dialog figcaption {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.temp-dialog h2 { margin: 0; font-size: 18px; }
+.temp-dialog .ghost-btn { padding: 8px 12px; }
+.temp-plots {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    gap: 10px; margin: 14px 0;
+}
+.temp-plots figure {
+    margin: 0; padding: 10px; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 8px;
+}
+.temp-dialog figcaption { font-size: 13px; margin-bottom: 6px; }
+.temp-dialog output { color: var(--accent-bright); font-family: var(--mono); }
+.temp-plots canvas { display: block; width: 100%; height: 118px; }
+.temp-step {
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px;
+    min-width: 0; margin: 0 0 10px; border: 1px solid var(--line); border-radius: 8px;
+}
+.temp-step label { display: grid; gap: 4px; flex: 1; min-width: 110px; font-size: 12px; }
+.temp-step label:first-of-type { flex-grow: 1.5; }
+.temp-step input, .temp-step select {
+    width: 100%; min-height: 34px; padding: 4px; background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: 6px; font: inherit;
+}
+.temp-program-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.temp-program-actions .action-btn { flex: 0 0 auto; padding: 0 12px; }
+#tempDownload { color: var(--accent-bright); }
+#tempProgramStatus, #tempProgramError { margin-bottom: 0; font-size: 13px; }
+#tempProgramError { color: #fca5a5; }
+#tempProgramError:empty { margin: 0; }
+
 /* Save destination — last, because it is set once and forgotten. */
 .dest-section { display: flex; flex-direction: column; gap: 8px; }
 .dest-path {

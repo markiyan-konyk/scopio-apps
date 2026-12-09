@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SCOPIO web UI: a Flask client of the gateway; see ui/README.md."""
 
+import math
 import os
 import re
 import sys
@@ -87,6 +88,7 @@ class State:
         self.stage = None           # stage/position message dict
         self.awg = None             # awg/status message dict (galvo wavegen)
         self.temp = None            # temperature/status message dict (TC10 LAB)
+        self.temp_at = None         # monotonic receive time of the last sample
         self.relay = None
         self.calibration = None     # calibration message dict (latched)
         self.connected = False      # gateway subscriptions established
@@ -132,6 +134,8 @@ def _subscribe_loop():
         def cb(msg, _envelope):
             with state.lock:
                 setattr(state, attr, msg)
+                if attr == "temp":
+                    state.temp_at = time.monotonic()
         return cb
 
     done, warned = set(), set()
@@ -671,12 +675,13 @@ def _num(v):
 
 def _temp_payload():
     with state.lock:
-        t = state.temp
-    if not t:
-        return {"connected": False, "temperature": None, "setpoint": None,
-                "output": False, "in_tolerance": False, "units": "C", "faults": []}
-    return {"connected": bool(t.get("connected")),
-            "temperature": _num(t.get("temperature")), "setpoint": _num(t.get("setpoint")),
+        t, received = state.temp or {}, state.temp_at
+    fresh = received is not None and time.monotonic() - received < 15
+    connected = fresh and bool(t.get("connected")) and not t.get("last_error")
+    return {"connected": connected, "sample": received,
+            "temperature": _num(t.get("temperature")) if connected else None,
+            "current": _num(t.get("current")) if connected else None,
+            "setpoint": _num(t.get("setpoint")),
             "output": bool(t.get("output")), "in_tolerance": bool(t.get("in_tolerance")),
             "units": t.get("units") or "C", "faults": list(t.get("faults") or [])}
 
@@ -717,6 +722,71 @@ def temperature_output():
     payload = _temp_payload()
     payload["output"] = on
     return jsonify(payload)
+
+
+@app.route("/temperature/program", methods=["GET", "POST"])
+@login_required
+def temperature_program():
+    if request.method == "GET":
+        try:
+            return jsonify(scope.temperature.call("program_status"))
+        except ScopioError as exc:
+            error = (exc.payload or {}).get("error", "")
+            if "no such method 'program_status'" in error:
+                return jsonify({"state": "unsupported"})
+            return jsonify({"error": str(exc)}), 503
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Provide a temperature program object"}), 400
+    units = data.get("units")
+    if units not in ("C", "K", "F"):
+        return jsonify({"error": "Select temperature units C, K, or F"}), 400
+    steps = data.get("steps")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 100:
+        return jsonify({"error": "Provide 1 to 100 temperature steps"}), 400
+
+    bounds = {"C": (TEMP_MIN, TEMP_MAX), "K": (TEMP_MIN + 273.15, TEMP_MAX + 273.15),
+              "F": (TEMP_MIN * 1.8 + 32, TEMP_MAX * 1.8 + 32)}
+    low, high = bounds[units]
+    for index, step in enumerate(steps, 1):
+        kind = step.get("kind") if isinstance(step, dict) else None
+        if kind not in ("warm", "cool", "hold"):
+            return jsonify({"error": f"Step {index} needs a warming ramp, cooling ramp, or hold"}), 400
+        field = "duration_s" if kind == "hold" else "rate"
+        target, amount = step.get("target"), step.get(field)
+        if type(target) not in (float, int) or not low <= target <= high:
+            return jsonify({"error": f"Step {index} target must be {low:g} to {high:g} {units}"}), 400
+        if type(amount) not in (float, int) or not 0 < amount < math.inf:
+            return jsonify({"error": f"Step {index} requires a positive {field}"}), 400
+    try:
+        return jsonify(scope.temperature.call("program_start", steps, units))
+    except ScopioError as exc:
+        return jsonify({"error": str(exc)}), 409 if exc.payload else 503
+
+
+@app.route("/temperature/program/stop", methods=["POST"])
+@login_required
+def temperature_program_stop():
+    try:
+        return jsonify(scope.temperature.call("program_stop"))
+    except ScopioError as exc:
+        return jsonify({"error": str(exc)}), 503
+
+
+@app.route("/temperature/recordings/<run_id>")
+@login_required
+def temperature_recording(run_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+        return jsonify({"error": "Invalid temperature recording ID"}), 404
+    try:
+        recording = scope.temperature.recording(run_id)
+    except ScopioError as exc:
+        return jsonify({"error": str(exc)}), 404 if exc.status == 404 else 503
+    return Response(recording, mimetype="text/csv", headers={
+        "Content-Disposition": f'attachment; filename="temperature_{run_id}.csv"',
+        "Cache-Control": "no-store",
+    })
 
 
 # ========== Client-side recording ==========
